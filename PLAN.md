@@ -1154,6 +1154,24 @@ Implemented as planned (staged): `PurchaseTest` +1, `CashpointViaKafkaFlowTest` 
 repeated product), `CashpointFlowTest` +1 (retention), `ShopReceiverTest` and `AdminReceiverTest` extended, e2e +1
 (`location.spec.ts`); app-server 175, e2e 28/28. Time column shows `HH:mm:ss` only. Not yet watched in the dev app.
 
+## manual-restock-tab: Manual restocking out of the way (DONE 2026-10-08)
+
+Added 2026-10-08 at the user's request, to save screen space: the automatic replenishment covers the daily work, so
+manual restocking is only for the exceptions it doesn't foresee (Christmas, say). Committed in b2f8493.
+
+- **`/admin` in two tabs:** *Inventory* - the read-only product × location matrix, the pending requests and the open
+  supplier orders (both kept there, the user's choice). *Manual restock* - the supplier order forms (REST / SOAP /
+  Kafka) on the left, the DC's inventory with *Restock DC* quantity buttons on the right.
+- **New fragment `GET /admin/dc-inventory-fragment`** (`UiRoute.AdminDcInventory`): same data as the inventory
+  fragment, only the DC column rendered; re-fetched on every `inventoryChanged`, also while its tab is hidden.
+- **`/locations` stock table slimmed:** the Avg / Min / Max / DC columns are gone (the levels are in the *Available*
+  cell's title), `dcAvailableAmount` dropped from `LocationProductRowVM`, a single *100* request button per row.
+  `QuantityButtons` moved into `admin.ts`.
+- **Tests:** `AdminReceiverTest` (the DC fragment), `ReplenishmentFlowTest` adjusted; e2e `admin.spec.ts` opens the
+  *Manual restock* tab first (`openTab` helper), `location.spec.ts` adjusted.
+- **Docs:** `README.md`, `architecture-flow.md`, `architecture-flow-kafka-reference.md`,
+  `architecture-module-participants.md`, `docs/ai/session-notes.md`.
+
 ## Open questions
 
 - Authentication/authorization is out of scope for this POC, but the separate routes (`/admin`, `/shop`) make it easy to add later.
