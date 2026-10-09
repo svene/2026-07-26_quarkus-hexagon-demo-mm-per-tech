@@ -1172,6 +1172,89 @@ manual restocking is only for the exceptions it doesn't foresee (Christmas, say)
 - **Docs:** `README.md`, `architecture-flow.md`, `architecture-flow-kafka-reference.md`,
   `architecture-module-participants.md`, `docs/ai/session-notes.md`.
 
+## validation-tutorial: Mini tutorial: from no validation to parse, don't validate (PLAN APPROVED 2026-10-09, not started)
+
+Added 2026-10-09 at the user's request. A short tutorial retelling what we learned about validation in this app,
+from receivers that passed raw input straight into the core (August 2026) to today's shape. Several small Markdown
+files, each building on the previous one: first the Kafka receivers, then the HTTP receivers.
+
+**Form** (decided 2026-10-09)
+- **Location:** `docs/tutorial/validation/`, files `NN-<slug>.md` plus a `README.md` as index. English, like the rest
+  of `docs/`.
+- **Audience:** a Java developer who knows records and a bit of Quarkus, but not this project.
+- **One running example:** fruit deliveries (Kafka) and fruit orders (HTTP); the other six commodities and the purchase
+  are mentioned only where they add something new.
+- **Each step has the same structure:** *Where we are* (the code from the previous step) → *The problem* (a concrete
+  input that goes wrong) → *The change* (a small before/after snippet) → *What we gained* → *What is still wrong*
+  (leads into the next step). Each file is meant to be read in about 5 minutes.
+- **Snippets, no runnable code:** no example project, no Git tag per step. The snippets are meant to be copied and
+  adapted by a developer building a similar app, so they are self-contained (imports that matter shown, unrelated code
+  left out) and free of this project's incidentals where those don't help (supermarket names may stay as the example).
+  The commits named in the steps below are sources for writing the step, not references in the tutorial text.
+- **Detours:** rejected alternatives get a short "Detour" box in the step where we tried them, saying why we dropped
+  them. The tutorial tells the story and `docs/architecture/validation.md` stays the reference: steps link to its
+  Part 2 sections instead of repeating them.
+
+**Steps** (15, decided 2026-10-09)
+
+`README.md`: what the tutorial covers, the running example, the layers the reader will meet (transport → structure →
+domain constraints → business rules), and the step list.
+
+*Part 1: Kafka receivers*
+1. `01-no-validation` - the starting point: `FruitDeliveryReceiver` passes `productName` and `quantity` straight to
+   `InventoryAPI.updateFruitAmount(String, int)`. Problem: a quantity of `-5` or a blank name reaches the database.
+2. `02-throwing-constructor` - a `FruitDelivery` record whose compact constructor throws. Gained: no
+   invalid `FruitDelivery` can exist, so the core can take it as its type. Problem: an exception in a Kafka consumer
+   is not a way to report bad data.
+3. `03-optional-parse` - `parse()` returns `Optional<FruitDelivery>`, constructor `@Deprecated`. Problem: the reason
+   is lost and the message is dropped silently; `@Deprecated` is only a hint. In the history, steps 2 and 3 arrived
+   together (`d853c21` to `a3debd9`); the tutorial splits them so each step has one idea. Detour: an interface with a
+   hidden `FruitDeliveryImpl`, replaced by the plain record in `a3debd9`.
+4. `04-sealed-parse-result` - parse, don't validate: `FruitDelivery implements ParsedFruitDelivery`, a sealed interface
+   with an `Invalid` that carries the reasons; the receiver `switch`es exhaustively, logs `Invalid` and carries on
+   (`036eced`, `52f4501`). Detours: a generic `Parsed<T>` and a `Valid` wrapper (the record itself is the proof);
+   why `ParsedXxx` has to be a separate file (cyclic inheritance).
+5. `05-bean-validation` - the hand-written range check is replaced by `@NotBlank` / `@Min` / `@Max`, first with
+   `validateValue` per property, then with `validateConstructorParameters` so that the annotations and the check
+   can't drift apart (`7771fbc`); the shared `ConstructorValidation`. Detour: why Quarkus's `@Valid` doesn't work on
+   `@Incoming`.
+6. `06-enforcing-parse` - `@Deprecated` is replaced by an ArchUnit rule: inbound adapters may create domain values only
+   via `parse()` (`14a2087`, `7cf2318`). The rule of thumb: untrusted input → `parse()`, trusted data → constructor.
+7. `07-broken-messages` - a message that can't even be read (invalid JSON, a wrong field type, a tombstone) stopped
+   the whole channel. Fix: a dead-letter topic, `UnprocessableMessageException`. Three kinds of bad message, three
+   reactions: invalid → log and skip, unprocessable → DLQ, ...
+8. `08-transient-failures` - ... and a failing database → `@Retry`, then fail-stop (`DeadLetterOrFailStop`,
+   `40890b5`). Why not DLQ here: the next message would fail too. Closes Part 1 with a table of the three cases.
+
+*Part 2: HTTP receivers*
+9. `09-http-declarative-valid` - the obvious first attempt: `@Valid` on the request DTO, Quarkus answers `400`
+   automatically. Problem: the constraints now exist twice, on the DTO and on the domain record `FruitOrder`.
+10. `10-http-same-parse` - the same `parse()` / sealed `ParsedFruitOrder` as for Kafka; only the `Invalid` branch
+    differs: it builds the `400` itself, with no exception mapper (`d57fb38`, `47754af`). The guarantee runs through
+    the API and the SPI; the outbound adapter unpacks it only for its own wire format. Detour: deserializing the JSON
+    directly into `FruitOrder` (it ends in a `500`).
+11. `11-json-structure-errors` - a layer below the domain: a missing body, a missing field, `"quantity": "abc"`.
+    `Integer` in the DTO, `StrictJsonReader`, `structureErrors()` that collects all errors, two resource-local
+    mappers. Structure errors first, then the domain `parse()`.
+12. `12-html-form-text` - the admin forms send the quantity as text: `parse(String, String)` validates against a
+    private, never-called constructor (`@Pattern` "must be a number"), then delegates to `parse(String, int)`; the
+    errors appear next to the form (htmx swaps the `400`).
+13. `13-multi-item-purchase` - a purchase with several items: the `Purchase` aggregate, all-or-nothing, `Invalid`
+    keyed by item index; empty cart rows filtered before parsing. Bonus: the bug where a negative quantity added
+    stock.
+14. `14-business-rules` - where validation ends: "not enough stock" is not invalid input but a business rule. Online
+    checkout → `409` (row locks), cashpoint → sell, cap at 0 and log the discrepancy.
+15. `15-recap` - the final picture in one table: layers × boundaries (Kafka / HTTP) and what each failure does; the
+    rejected alternatives in one list, including `Validated<T>` for HTTP receivers (`2026-09-30`); links to
+    `validation.md` and `kafka-unprocessable-messages.md`.
+
+**Decisions (2026-10-09)**
+- 15 steps, as listed.
+- Snippets only, for copying and adapting; no runnable examples.
+- `README.md` and `docs/README.md` each get one line linking to the tutorial; the tutorial does not link back to them
+  (links to `docs/architecture/validation.md` and `kafka-unprocessable-messages.md` stay).
+- To be continued in a new session: write `README.md` of the tutorial first, then the steps in order.
+
 ## Open questions
 
 - Authentication/authorization is out of scope for this POC, but the separate routes (`/admin`, `/shop`) make it easy to add later.
