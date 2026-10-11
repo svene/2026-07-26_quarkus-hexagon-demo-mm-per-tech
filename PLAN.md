@@ -1382,7 +1382,7 @@ Spike code is the real code for steps 1-3 (kept, not yet staged); the two throwa
 
 Out of scope: a schema-evolution demo (v2 with a defaulted field, a rejected incompatible change) - possible follow-up.
 
-## cart-reservations: Stock is reserved as it goes into the cart (DONE 2026-10-11)
+## cart-reservations: Stock is reserved as it goes into the cart (DONE 2026-10-11, committed 8585b13 + 3f4381e)
 
 Added 2026-10-11 at the user's request, after an elaboration. Today a shortage is found only at checkout: online the
 whole purchase is rejected (409, `OnShortage.REJECT`); in a store the sale is recorded anyway, stock capped at 0 and
@@ -1488,7 +1488,7 @@ Risks / to watch:
 Out of scope: partial fulfilment / backorders online beyond the capped hint; a countdown of the reservation time in
 the shop; simulating theft or damage (which would bring store discrepancies, and an expiry/fallback, back).
 
-### Store phase (APPROVED 2026-10-11, implemented, staged)
+### Store phase (APPROVED 2026-10-11, DONE, committed 8585b13)
 
 Steps 1, 3, 4, 5, the store parts of 7-9. Deviations and details:
 - **Lock order cart → stock row** (the plan said stock → cart): the later online expiry goes cart → stock, so a
@@ -1516,9 +1516,8 @@ Steps 1, 3, 4, 5, the store parts of 7-9. Deviations and details:
   units, set-not-add + demand, redelivered checkout / late pick, multi-product cart, unknown product / cart, invalid
   pick, non-store), `KafkaMalformedMessageTest` (cart events), `AutoReplenishmentFlowTest` sells via carts,
   `AdminReceiverTest` (reset deletes carts).
-- Not yet watched in the dev app.
 
-### Online phase (APPROVED 2026-10-11, implemented, staged)
+### Online phase (APPROVED 2026-10-11, DONE, committed 3f4381e)
 
 Steps 2, 6 and the online parts of 7-9, with the deviations approved before the code:
 - **No `expiresAt` column (no V9):** a cart's `updatedAt` is its last activity (every pick, every touch); the timer
@@ -1540,7 +1539,22 @@ Steps 2, 6 and the online parts of 7-9, with the deviations approved before the 
   expires); e2e +2 (leaving a field reserves, also on `/locations`; a cart left alone expires and its fields are
   emptied - e2e server `cart.online.reservation-time=6s`, `expiry-check=1s`), the "another customer" test now uses
   its own browser context (shared context = shared cart cookie) and ends with the capped pick. e2e 31/31.
-- Not yet watched in the dev app.
+- `InventoryEventsReceiverTest` posted the old checkout form, failed - and hung the whole suite instead of failing:
+  `HttpClient.close()` waits for the endless SSE stream. Now a pick; and at the user's request the test fails fast:
+  an `EventStream` helper closes with `shutdownNow()` (checked with a broken assertion: fails within ~5 s).
+
+### Follow-ups (2026-10-11, after watching `/locations` and `/admin` in the dev app)
+
+- **Readable tags** (in 8585b13): the carts summary next to *Stock* and "n queuing for a till" were light text on a
+  light tag in the dark theme (a plain `is-light` tag stays light). Now Bulma's theme-aware pairs `is-info is-light` /
+  `is-warning is-light`, the numbers bold text in the tag's colour instead of `<strong>`.
+- **Admin matrix low cells** (bc758e3): a store / online FC cell below its min was orange (`has-text-warning-dark`,
+  dark in both themes); `has-text-warning-bold` was worse. Now every low cell is red (`has-text-danger`), like the
+  *Available* column on `/locations` - the DC's red / the stores' orange distinction is gone, the cell title still
+  shows the levels.
+- Full suite (1:57) and e2e 31/31 green after both; session-notes baseline moved to bc758e3.
+- Still to watch in the dev app: the shop (reserve on leaving a field, the expiry note) and the SSE traffic risk
+  above.
 
 ## Open questions
 
