@@ -1382,6 +1382,112 @@ Spike code is the real code for steps 1-3 (kept, not yet staged); the two throwa
 
 Out of scope: a schema-evolution demo (v2 with a defaulted field, a rejected incompatible change) - possible follow-up.
 
+## cart-reservations: Stock is reserved as it goes into the cart (PLANNED, awaiting approval)
+
+Added 2026-10-11 at the user's request, after an elaboration. Today a shortage is found only at checkout: online the
+whole purchase is rejected (409, `OnShortage.REJECT`); in a store the sale is recorded anyway, stock capped at 0 and
+a `STOCK_DISCREPANCY` logged (`OnShortage.CAP_AT_ZERO`). In the simulation the discrepancy comes from a race: the
+cashpoint stub reads the stock over REST, the sale arrives later over Kafka. Instead, stock is **reserved when a
+customer puts it into the cart**, in both channels, and the checkout sells the cart.
+
+### Decisions (elaborated 2026-10-11)
+
+- **Domain term "reservation"**, not "lock" (that word stays for the `SELECT … FOR UPDATE` row locks).
+- **One mechanism for both channels:** a server-side cart (`Cart`, lines with reserved quantities). *Pick* = "this
+  cart wants N of product P" → reserves `min(N, available)`, under the stock row's lock. That is the physical shelf:
+  only one person at a time can pick apples, whoever comes first gets them, the next one gets what's left. A pick is
+  never rejected, it is capped. *Checkout* = sell what the cart holds; it cannot fail on stock.
+- **Pick sets, it doesn't add:** "cart wants 5" replaces the previous quantity (5 → 2 gives 3 back). Idempotent, so a
+  redelivered Kafka message or a double blur in the browser changes nothing.
+- **Reserving lowers `available_amount` directly**; the cart lines hold the reserved quantities (on hand = available +
+  reserved, only computed for the "in carts" display). So `available_amount` *is* available-to-promise, and everything
+  that reads it today already sees reserved stock as gone: the reorder trigger (`AutoReplenishmentReceiver` on
+  `StockDeducted`), the pages, the stub's REST read. Rejected: a separate `reserved_amount` / computed ATP, which every
+  reader would have to subtract.
+- **Demand is recorded at pick time with the *wanted* quantity** (`recordDemand` moves from the checkout to the pick):
+  "wanted 5, got 3" is exactly the lost demand the reorder levels should learn from. A pick that only changes a line
+  records the difference when it goes up, nothing when it goes down. Ends today's double counting of a retried
+  rejected cart.
+- **Store carts don't expire** (user, 2026-10-11): what is picked is assumed to be bought at the checkout. So the
+  store checkout always sells exactly the cart, and `OnShortage.CAP_AT_ZERO`, `recordStoreSale` and
+  `STOCK_DISCREPANCY` go away (they'd only come back with simulated theft/damage).
+- **Online reservations expire 15 min after the cart's last activity** (`expires_at`): a pick, or typing in a
+  quantity field (user, 2026-10-11: typing must restart the timer too). Typing sends a *touch* that only renews
+  `expires_at`, at most once a minute; the quantity is still reserved only when the field is left. Rejected: picking
+  while typing (`input changed delay:500ms`) - it would reserve half-typed values (typing "12" briefly reserves 1)
+  and blur the demand (12 → 1 → 15 would count 15). Expiry cancels the reservation: the reserved amounts go back into stock (`StockDeducted` fired;
+  the event then means "available changed", renamed to `StockChanged` in step 1) and the cart is deleted. The
+  **shop form is cleared**: the shop renders its quantities from the server-side cart (cookie), so the re-fetch the
+  `StockChanged` event already triggers shows empty fields, plus the note "Your reservation expired - the products
+  are back in stock". A checkout with an expired cart therefore has nothing to sell: the same note, no 409.
+- **The JSON API checkout (`ProductApiReceiver`) stays one-shot all-or-nothing**, without a cart: a machine client has
+  no "field left" moment. It is the only remaining user of the reject-on-shortage path, so `OnShortage` (one value
+  left) is deleted and `deductAll` always rejects.
+- **Store first**, then online: the store gets the new WIP number for the flow view ("in carts": goods between shelf
+  and till, which pile up when the tills are the bottleneck).
+
+### Plan
+
+1. **Core + Postgres:** `V8__cart.sql`: `cart (id uuid, locationId, expiresAt nullable - null for store carts)`,
+   `cart_line (cartId, productName, reserved, wanted)`. `CartHandler` (`pick(location, cartId, product, wanted)`,
+   `touch(cartId)` - renews `expiresAt` of an online cart, no-op for an unknown one, `checkout(location, cartId)`,
+   `expire()`), `CartRepositorySPI`, `CartService` + `CartTable`. `pick` locks the stock
+   row, then the cart line (always this order, so no deadlock with a checkout). `checkout` writes the `purchase` row
+   (actual quantities) and deletes the cart; an unknown cart (already checked out, or expired online) → no-op + audit
+   log `CART_UNKNOWN`. `PurchaseHandler` keeps only the JSON API's one-shot `checkout`; `recordStoreSale` and
+   `OnShortage` deleted. `StockDeducted` → `StockChanged`. Audit log: `ITEM_RESERVED` (with wanted/reserved),
+   `CART_CHECKED_OUT`, `RESERVATION_EXPIRED`.
+2. **Online expiry:** `@Scheduled` every 30 s: online carts with `expiresAt < now`, `FOR UPDATE SKIP LOCKED`, each in a
+   transaction of its own (safe with two pods, both run it): lines back into stock, cart deleted, one `StockChanged`
+   for the online FC. TTL configurable (`cart.online.ttl=15m`, `%test` short). Admin reset deletes all carts.
+3. **Store over Kafka:** new topic `cashpoint-cart-events`, keyed by cart id (per-cart order: the picks before the
+   checkout), one message type with a discriminator: `ItemPicked(storeId, cartId, productName, wanted)`,
+   `CartCheckedOut(storeId, cartId)`. Both `parse()`d like the other channels (sealed `ParsedXxx`), DLQ / fail-stop as
+   today. Replaces `cashpoint-purchases` (topic, `PurchaseRequest`, receiver, DLQ config removed).
+4. **Simulator (`StoreSimulation` / `CashpointStub`):** a customer who enters gets a cart id and a `Basket` (still
+   from the REST stock read, so they go for products that exist), but the quantities are what they *want*, no longer
+   capped at the stock (the server caps). The picks are spread over the shopping time; paying at the till sends
+   `CartCheckedOut`. A customer turned away picks nothing.
+5. **`/locations`:** per store "in carts: N units in M carts" next to the occupancy line, and an *In carts* column in
+   the stock table. Re-fetched on `StockChanged` as today.
+6. **Online shop (`/shop`):** cart id in a cookie (`HttpOnly`, created on the first pick). Each quantity field:
+   `hx-post` to `/shop/cart/{product}` on `change`; the response re-renders the row with the reserved quantity and,
+   when capped, "only 3 available". **Touch while typing:** an element wrapping the quantity fields (not
+   `#shop-products`, which has its own `hx-get`, and not the checkout form) gets `hx-post="/shop/cart/touch"
+   hx-trigger="input throttle:60s" hx-swap="none"`; the fields' `input` events bubble up to it. `204`, no body; no
+   cookie yet (nothing picked) → no-op. The page and `/shop/inventory-fragment` render the quantities from the cart, so
+   the existing live re-fetch keeps them right, and clears them after expiry. A cookie whose cart no longer exists →
+   the "reservation expired" note (once; the cookie is then dropped). Checkout → `CartHandler.checkout(ONLINE,
+   cartId)`; no 409 any more on `/shop`. *Randomize (dev)* fills the inputs, so it must fire `change` on each filled
+   field. **Morph and the inputs** (`#shop-products` already uses `hx-swap="innerMorph"`; checked in `htmx.js` 4.0.0,
+   `#copyAttributes`): the focused input's `value` is never touched, so a field the user is typing in keeps its input
+   during a re-fetch. Other inputs get their `value` set only when the server's `value` *attribute* differs; a removed
+   attribute leaves the typed value in place (morph can't reset forms). So the fragment **always renders an explicit
+   `value`** - the reserved quantity, `value=""` when nothing is reserved - which makes the capped quantity and the
+   cleared form after an expiry show up. A field being typed in during an expiry keeps its input; leaving it then
+   picks into a new cart. e2e: capped value shown, form cleared after expiry (short `%test` TTL).
+7. **Two pods:** one paragraph in `two-pods_wip.md`. A redelivered pick or checkout is now idempotent, so a duplicate
+   `purchase` row no longer happens (today's note in the `store-purchases` item no longer applies). The expiry job runs
+   on both pods, safe with `SKIP LOCKED`.
+8. **Tests:** `CartHandler` unit (cap, set-not-add, demand difference, expiry renewed by a pick and by a touch,
+   touch of an unknown cart is a no-op); flow tests:
+   concurrent picks of the last units (exactly one gets them), redelivered pick/checkout, store cart never expires,
+   expired online cart → stock back + `StockChanged`, reset deletes carts; `StoreSimulationTest` (picks spread,
+   checkout at the till); `ShopReceiverTest` (blur → reserved, capped hint, touch renews the reservation, checkout
+   from cart, expired cart → empty form + note, checkout of an expired cart sells nothing); e2e: shop field shows the capped quantity, `/locations`
+   shows in-cart units. `CashpointViaKafkaFlowTest` rewritten for the new topic (the discrepancy tests go).
+9. **Docs:** update-architecture-docs (topic, SPI, Handler, receiver, V8), `concepts.md`, `two-pods_wip.md`,
+   `README.md`, `docs/ai/session-notes.md`.
+
+Risks / to watch:
+- **SSE traffic:** every pick fires `StockChanged`, roughly 9× the events of today's one-per-basket. Measure in the
+  dev app; if the pages flicker or lag, coalesce the re-fetch (e.g. at most once per second per location).
+- **Test time:** a new topic + the expiry job; keep the expiry `%test`-configurable and off by default like the stub
+  tick.
+
+Out of scope: partial fulfilment / backorders online beyond the capped hint; a countdown of the reservation time in
+the shop; simulating theft or damage (which would bring store discrepancies, and an expiry/fallback, back).
+
 ## Open questions
 
 - Authentication/authorization is out of scope for this POC, but the separate routes (`/admin`, `/shop`) make it easy to add later.
