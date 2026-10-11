@@ -21,19 +21,19 @@ const LocationSection = (vm: LocationInventoryVM, occupancy: StoreOccupancyVM | 
 	</section>
 `;
 
-// Stock, purchases and requests in one fragment: a purchase or a request changes the stock (a request may only wait),
-// and each publishes an inventoryChanged event. Re-fetched on that event and morphed, so rows that stay keep
+// Stock, carts, purchases and requests in one fragment: a pick, a checkout or a request changes them (a request may
+// only wait), and each publishes an inventoryChanged event. Re-fetched on that event and morphed, so rows that stay keep
 // focus. All ids carry the location id: the page shows every location.
 export const LocationInventory = (vm: LocationInventoryVM): HtmlResult => html`
 	<div class="columns">
 		<div class="column is-three-fifths">
-			<h3 class="title is-5">Stock</h3>
+			<h3 class="title is-5">Stock ${CartsSummary(vm)}</h3>
 			${vm.products.length === 0
 				? html`<p class="has-text-grey"><em>The DC carries no products yet.</em></p>`
 				: html`
 					<table class="table is-fullwidth is-striped is-narrow" id="stock-${vm.locationId}">
 						<thead>
-						<tr><th>Name</th><th>Type</th><th class="has-text-right">Available</th><th class="has-text-right" title="Shipped by the DC, not arrived yet">In transit</th><th>Request from DC</th><th></th></tr>
+						<tr><th>Name</th><th>Type</th><th class="has-text-right">Available</th><th class="has-text-right" title="Reserved in the customers' carts, no longer available">In carts</th><th class="has-text-right" title="Shipped by the DC, not arrived yet">In transit</th><th>Request from DC</th><th></th></tr>
 						</thead>
 						<tbody>
 						${vm.products.map(p => StockRow(vm.locationId, p))}
@@ -78,7 +78,7 @@ export const StoreOccupancy = (vm: StoreOccupancyVM): HtmlResult => {
 	return html`
 		<div class="level is-mobile is-justify-content-flex-start mb-4 ${r.stale ? 'has-text-grey' : ''}">
 			<div class="level-item is-flex-grow-0 mr-5"><span title="Customers inside / capacity"><strong class="occupancy-inside">${r.inside} / ${r.capacity}</strong> inside</span>${r.full ? html`<span class="tag is-danger ml-2">full</span>` : ''}</div>
-			<div class="level-item is-flex-grow-0 mr-5"><span class="tag is-medium ${r.queuing > 0 ? 'is-warning' : 'is-light'}"><strong class="occupancy-queuing mr-1">${r.queuing}</strong> queuing for a till</span></div>
+			<div class="level-item is-flex-grow-0 mr-5"><span class="tag is-medium ${r.queuing > 0 ? 'is-warning' : 'is-info'} is-light"><span class="has-text-weight-bold occupancy-queuing mr-1">${r.queuing}</span> queuing for a till</span></div>
 			<div class="level-item is-flex-grow-0 mr-5"><span title="Busy tills / open tills">tills <strong class="occupancy-tills">${r.tillsBusy} / ${r.tills}</strong> busy</span>${vm.autoTills ? html`<span class="tag is-info is-light ml-2" title="The app opens and closes the tills by the queue">auto</span>` : ''}</div>
 			<div class="level-item is-flex-grow-0 mr-5"><span title="Customers who paid at a till in the last demo day (1 min): the throughput"><strong class="occupancy-paid">${r.paid}</strong> paid (last minute)</span></div>
 			<div class="level-item is-flex-grow-0 mr-5"><span class="${r.turnedAway > 0 ? 'has-text-danger' : 'has-text-grey'}" title="Customers who found the store full in the last demo day (1 min): lost sales"><strong class="occupancy-turned-away">${r.turnedAway}</strong> turned away (last minute)</span></div>
@@ -187,6 +187,7 @@ const StockRow = (locationId: string, p: LocationProductRowVM): HtmlResult => ht
 		<td>${p.name}</td>
 		<td>${p.type}</td>
 		<td class="has-text-right ${availableClass(p)}" title="${levelsTitle(p)}">${p.availableAmount}</td>
+		<td class="has-text-right has-text-grey in-carts">${p.inCarts}</td>
 		<td class="has-text-right has-text-grey">${p.inTransit}</td>
 		<td>
 			<form hx-post="/locations/${locationId}/requests" hx-target="next .request-error" hx-swap="innerHTML" class="request-form">
@@ -199,6 +200,11 @@ const StockRow = (locationId: string, p: LocationProductRowVM): HtmlResult => ht
 `;
 
 const REQUEST_QUANTITY = 100;
+
+// What the open carts hold: picked off the shelf (reserved, no longer available), not paid yet. In a store mostly the
+// carts of the customers queuing for a till - it piles up when the tills are the bottleneck.
+const CartsSummary = (vm: LocationInventoryVM): HtmlResult => html`
+	<span class="tag is-info is-light is-medium ml-2 carts-summary" title="Reserved in the customers' open carts, not paid yet"><span class="has-text-weight-bold cart-units mr-1">${vm.cartUnits}</span> units in <span class="has-text-weight-bold open-carts mx-1">${vm.openCarts}</span> carts</span>`;
 
 const STATUS_TAGS: Record<string, string> = {PENDING: "is-warning", FULFILLED: "is-success", REJECTED: "is-danger"};
 

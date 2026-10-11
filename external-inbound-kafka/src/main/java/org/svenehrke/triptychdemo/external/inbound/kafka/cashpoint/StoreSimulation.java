@@ -4,13 +4,16 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.PriorityQueue;
+import java.util.UUID;
 import java.util.random.RandomGenerator;
 
 /**
  * The customers of one physical store. They arrive along a rush-hour curve, shop for 30-60 real minutes, queue for a
- * till and pay there. Each paying customer is one checkout. The tills are the bottleneck: at most
+ * till and pay there. Each customer has a cart (its id): what they pick while shopping goes into it, and paying is its
+ * checkout. The tills are the bottleneck: at most
  * {@code tills / tillTime} customers pay per time; at the peak more arrive than that (up to 2.5×), so the till queue
  * grows until the store is full ({@code capacity}): who arrives then turns away, a lost sale. The queue shrinks
  * again in the quiet hours.
@@ -36,15 +39,16 @@ final class StoreSimulation {
     private final RandomGenerator random;
     private final Instant dayStart;
 
-    /** When each shopper is done shopping. */
-    private final PriorityQueue<Instant> shoppers = new PriorityQueue<>();
+    /** The customers shopping, the first one done first. */
+    private final PriorityQueue<Shopper> shoppers = new PriorityQueue<>(Comparator.comparing(Shopper::doneShopping));
     /** The configured tills: what the arrivals are scaled to. */
     private final int configuredTills;
-    /** When the customer at each open till is done paying; {@code null}: the till is free. */
-    private final List<Instant> tills = new ArrayList<>();
+    /** The customer at each open till; {@code null}: the till is free. */
+    private final List<Paying> tills = new ArrayList<>();
     /** How many tills should be open; a busy till above it closes once its customer has paid. */
     private int openTills;
-    private int queued;
+    /** The carts of the customers queuing for a till, the first in line first. */
+    private final ArrayDeque<String> queue = new ArrayDeque<>();
     private long enteredSinceSnapshot;
     private long paidSinceSnapshot;
     private long turnedAwaySinceSnapshot;
@@ -81,50 +85,62 @@ final class StoreSimulation {
     /**
      * Advances the store to {@code now}, {@code elapsed} after the previous tick.
      *
-     * @return the number of customers who paid in this tick, i.e. the checkouts to send
+     * @return who entered in this tick (their picks to send) and whose carts were paid (the checkouts to send)
      */
-    int tick(Instant now, Duration elapsed) {
-        int paid = 0;
+    Tick tick(Instant now, Duration elapsed) {
+        var paid = new ArrayList<String>();
         for (int i = 0; i < tills.size(); i++) {
-            if (tills.get(i) != null && !tills.get(i).isAfter(now)) {
+            var paying = tills.get(i);
+            if (paying != null && !paying.donePaying().isAfter(now)) {
                 tills.set(i, null); // paid and left: frees a place in the store
                 this.paid.add(now);
-                paid++;
+                paid.add(paying.cartId());
             }
         }
         closeFreeTills();
+        var entered = new ArrayList<Entered>();
         int arrivals = poisson(arrivalsPerSecond(now) * elapsed.toNanos() / 1e9);
         for (int i = 0; i < arrivals; i++) {
             if (occupancy() >= capacity) {
                 turnedAway.add(now); // the store is full: a lost sale
                 turnedAwaySinceSnapshot++;
             } else {
-                shoppers.add(now.plus(stay()));
+                var shopper = new Shopper(new UUID(random.nextLong(), random.nextLong()).toString(), now.plus(stay()));
+                shoppers.add(shopper);
+                entered.add(new Entered(shopper.cartId(), shopper.doneShopping()));
                 enteredSinceSnapshot++;
             }
         }
-        while (!shoppers.isEmpty() && !shoppers.peek().isAfter(now)) {
-            shoppers.poll();
-            queued++;
+        while (!shoppers.isEmpty() && !shoppers.peek().doneShopping().isAfter(now)) {
+            queue.add(shoppers.poll().cartId());
         }
-        for (int i = 0; i < tills.size() && queued > 0; i++) {
+        for (int i = 0; i < tills.size() && !queue.isEmpty(); i++) {
             if (tills.get(i) == null) {
-                tills.set(i, now.plus(tillTime()));
-                queued--;
+                tills.set(i, new Paying(queue.poll(), now.plus(tillTime())));
             }
         }
-        paidSinceSnapshot += paid;
-        return paid;
+        paidSinceSnapshot += paid.size();
+        return new Tick(entered, paid);
     }
+
+    /** {@code entered}: the customers who came in (none for a full store); {@code paid}: the carts paid at a till. */
+    record Tick(List<Entered> entered, List<String> paid) {}
+
+    /** A customer who came in with an empty cart: they shop until {@code doneShopping}, then queue for a till. */
+    record Entered(String cartId, Instant doneShopping) {}
+
+    private record Shopper(String cartId, Instant doneShopping) {}
+
+    private record Paying(String cartId, Instant donePaying) {}
 
     /** Customers in the store: shopping, queuing for a till or paying. */
     int occupancy() {
-        return shoppers.size() + queued + busyTills();
+        return shoppers.size() + queue.size() + busyTills();
     }
 
     /** The current state, with the customers who entered / paid / were turned away since the previous snapshot. */
     Snapshot snapshot() {
-        var snapshot = new Snapshot(storeId, occupancy(), queued, enteredSinceSnapshot, paidSinceSnapshot,
+        var snapshot = new Snapshot(storeId, occupancy(), queue.size(), enteredSinceSnapshot, paidSinceSnapshot,
             turnedAwaySinceSnapshot);
         enteredSinceSnapshot = 0;
         paidSinceSnapshot = 0;
@@ -144,7 +160,7 @@ final class StoreSimulation {
         var dayAgo = now.minus(timing.day());
         dropUntil(turnedAway, dayAgo);
         dropUntil(paid, dayAgo);
-        return new Occupancy(storeId, now, occupancy(), capacity, queued, openTills, Math.min(busyTills(), openTills),
+        return new Occupancy(storeId, now, occupancy(), capacity, queue.size(), openTills, Math.min(busyTills(), openTills),
             paid.size(), turnedAway.size());
     }
 
@@ -173,7 +189,7 @@ final class StoreSimulation {
 
     private int busyTills() {
         int busy = 0;
-        for (Instant till : tills) if (till != null) busy++;
+        for (var till : tills) if (till != null) busy++;
         return busy;
     }
 

@@ -1,0 +1,61 @@
+@startuml cashpoint_cart_events
+skinparam monochrome true
+skinparam sequenceMessageAlign center
+skinparam backgroundColor #ffffff
+
+actor "External\nCheckout System" as external
+participant "Kafka Topic:\ncashpoint-cart-events" as kafka
+participant "CashpointReceiver\n(Kafka)" as receiver
+participant "CartHandler\n(Core)" as handler
+participant "CartService\n(PostgreSQL)" as carts
+participant "PurchaseHandler\n(Core)" as purchases
+participant "AuditLogService\n(MongoDB)" as audit
+database "PostgreSQL\n(cart, cart_line, stock, purchase)" as db
+
+== a customer takes a product into the cart (one ITEM_PICKED per product, key = cartId) ==
+external -> kafka: {type: ITEM_PICKED, storeId, cartId, productName, wanted}
+kafka -> receiver: consume (@Incoming)
+receiver -> audit: log("ITEM_PICKED_RECEIVED")
+receiver -> receiver: Pick.parse(cartId, productName, wanted)\ninvalid → log INVALID, skip
+receiver -> handler: pick(store, pick)
+handler -> carts: reserve(store, pick, now)
+note right of carts
+  One transaction: the cart row locked first
+  (created on its first pick), then the stock row.
+  Sets the cart's quantity, doesn't add to it:
+  reserved = min(wanted, available + already reserved).
+end note
+carts -> db: lock cart (CHECKED_OUT → CartClosed), lock stock row
+carts -> db: stock.availableAmount −/+ difference; upsert cart_line
+carts --> handler: Reserved(before, after, available)
+opt wanted raised
+  handler -> handler: recordDemand(wanted − previous wanted)
+end
+opt reserved changed
+  handler ->> handler: fireAsync(StockChanged(store, product))\n→ live pages, auto-replenishment
+end
+handler -> audit: log("ITEM_RESERVED", "wanted=N reserved=M available=K")
+
+== the customer pays at a till ==
+external -> kafka: {type: CART_CHECKED_OUT, storeId, cartId}
+kafka -> receiver: consume (@Incoming)
+receiver -> audit: log("CART_CHECKED_OUT_RECEIVED")
+receiver -> handler: checkout(store, cartId)
+handler -> carts: checkout(store, cartId, now, keepSince)
+carts -> db: lock cart; read lines; mark CHECKED_OUT, delete lines;\ndelete checked-out carts older than 30 min
+carts --> handler: CheckedOut(lines) | Unknown | AlreadyCheckedOut
+alt CheckedOut
+  handler -> purchases: record(store, Purchase(reserved lines))\n(only if anything was reserved)
+  purchases -> db: INSERT purchase
+  handler ->> handler: fireAsync(CartCheckedOut(store))
+  handler -> audit: log("CART_CHECKED_OUT")
+else Unknown / AlreadyCheckedOut (e.g. redelivered)
+  handler -> audit: log("CART_UNKNOWN" / "CART_CLOSED")
+end
+
+note right of receiver
+  No stock changes at the checkout: the picks reserved it.
+  It cannot fail on stock; store carts don't expire.
+end note
+
+@enduml

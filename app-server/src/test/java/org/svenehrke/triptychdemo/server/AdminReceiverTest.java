@@ -1,5 +1,7 @@
 package org.svenehrke.triptychdemo.server;
 
+import org.svenehrke.triptychdemo.cross.cart.CartRepositorySPI;
+import org.svenehrke.triptychdemo.cross.cart.Pick;
 import org.svenehrke.triptychdemo.cross.inventory.InventoryRepositorySPI;
 
 import org.svenehrke.triptychdemo.cross.location.Locations;
@@ -30,6 +32,7 @@ class AdminReceiverTest {
     @Inject TestInventoryHelper inventoryHelper;
     @Inject TestAuditLogHelper auditLogHelper;
     @Inject PurchaseRepositorySPI purchases;
+    @Inject CartRepositorySPI carts;
     @Inject
     InventoryRepositorySPI inventory;
     @Inject
@@ -194,7 +197,7 @@ class AdminReceiverTest {
     }
 
     @Test
-    void reset_deletes_the_inventory_the_requests_the_supplier_orders_the_purchases_and_the_audit_log() {
+    void reset_deletes_the_inventory_the_requests_the_supplier_orders_the_purchases_the_carts_and_the_audit_log() {
         inventory.addAmount(Locations.DC, "Apple", ProductType.FRUIT, 0);
         inventory.addAmount(Locations.BERN, "Cola", ProductType.BEVERAGE, 5);
         // the DC has no Apples, so the request stays pending
@@ -202,6 +205,8 @@ class AdminReceiverTest {
         supplierOrders.open("Apple", ProductType.FRUIT, 20, SupplierOrderOrigin.MANUAL);
         given().post("/admin/requests/0/reject"); // audit-logs REJECT_RECEIVED (409, there is no request 0)
         purchases.append(Locations.BERN, new Purchase(List.of(new PurchaseItem("Cola", 1))), Instant.now(), Instant.EPOCH);
+        carts.reserve(Locations.BERN, new Pick("c1", "Cola", 2), Instant.now());
+        assertThat(carts.summary(Locations.BERN).openCarts()).isEqualTo(1);
         var before = given().get("/admin/page").jsonPath();
         assertThat(before.getList("vm.products")).hasSize(2);
         assertThat(before.getList("vm.pendingRequests")).hasSize(1);
@@ -217,6 +222,7 @@ class AdminReceiverTest {
         assertThat(json.getList("vm.pendingRequests")).isEmpty();
         assertThat(json.getList("vm.supplierOrders")).isEmpty();
         assertThat(purchases.findRecent(Locations.BERN, 10)).isEmpty();
+        assertThat(carts.summary(Locations.BERN).openCarts()).isZero();
         assertThat(given().get("/audit-log/page").jsonPath().getList("vm.auditEntries.event"))
             .containsExactly("ResetHandler: INVENTORY_RESET");
     }

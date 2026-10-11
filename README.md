@@ -65,10 +65,11 @@ grouped by the underlying technology of the outbound adapter:
 
 3. **Simulated customer checkouts** — a background `CashpointStub` stands in for
    the customers of the three stores: starting 30 s after the app is ready,
-   customers enter each store, shop and pay at one of its tills (Zurich 4,
-   Basel 2, Bern 1; 15 s per customer), each paying
-   customer checking out 2–4 random in-stock products, deducted from inventory
-   exactly as a real point-of-sale terminal would. Watch the numbers on
+   customers enter each store, take a basket of in-stock products into their
+   cart while shopping - each product reserved off the shelf as it goes into
+   the cart, whoever comes first gets it - and pay at one of its tills (Zurich 4,
+   Basel 2, Bern 1; 15 s per customer). `/locations` shows what the open carts
+   hold, next to the stock. Watch the numbers on
    `/admin` or `/locations` shrink on their own, no refresh needed. On
    `/locations` each store's *Purchases* table lists its latest sales (time,
    products, units) next to the *Requests* to the DC they trigger; the online
@@ -231,7 +232,7 @@ Which tests cover what (all in `app-server` unless noted):
 | JSON API (`inbound-http-jsonapi`) | `ProductApiReceiverTest` |
 | Ordering, deliveries, Kafka topics | `*OrderDeliveryFlowTest`, `SupplierOrderFlowTest`, `SupplierLeadTimeFlowTest` |
 | Stores, shipments, replenishment | `ReplenishmentFlowTest`, `AutoReplenishmentFlowTest`, `ShipmentFlowTest`, `ShipmentTransitFlowTest`, `DcSeedFlowTest`, `AutoPurchasingFlowTest` |
-| Cashpoints, store occupancy | `CashpointFlowTest`, `CashpointViaKafkaFlowTest`, `StoreOccupancyFlowTest`; `StoreSimulationTest` in `external-inbound-kafka`, `StoreMetricsVMTest` in `inbound-http-html` |
+| Cashpoints, store occupancy | `CashpointFlowTest`, `CashpointViaKafkaFlowTest`, `StoreOccupancyFlowTest`; `StoreSimulationTest`, `BasketTest`, `PickScheduleTest` in `external-inbound-kafka`, `PickTest` in `core`, `StoreMetricsVMTest` in `inbound-http-html` |
 | Live updates (SSE) | `InventoryEventsReceiverTest` |
 | Kafka error handling (DLQ, retry, Avro, schema registry outage) | `KafkaMalformedMessageTest`, `KafkaTransientFailureTest`; `SchemaRegistryFailureHandlerTest` in `inbound-kafka` |
 | Package moves, new modules | `ArchitectureTest` |

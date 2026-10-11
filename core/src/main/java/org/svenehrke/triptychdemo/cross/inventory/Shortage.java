@@ -9,9 +9,4 @@ public record Shortage(String productName, int requested, int available) {
 			? productName + ": not in stock"
 			: productName + ": only " + available + " in stock (requested " + requested + ")";
 	}
-
-	/** For a physical-store sale that exceeded the recorded stock, e.g. {@code "Apple: sold 5, only 3 on record"}. */
-	public String discrepancyMessage() {
-		return productName + ": sold " + requested + ", only " + available + " on record";
-	}
 }

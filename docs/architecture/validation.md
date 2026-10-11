@@ -94,7 +94,8 @@ messages>"`, and is skipped.
 
 A message that fails *before* `parse()` goes to the channel's dead-letter topic, `<topic>-dlq`.
 This covers messages that can't be deserialized (invalid JSON, `"quantity": "abc"`), tombstones,
-and cashpoint messages with `"items": null` or `null` entries. They are **not** written to the
+and cashpoint cart events without a known `"type"` or with `storeId`, `cartId` or (for a pick)
+`wanted` missing. They are **not** written to the
 audit log, except that a delivery receiver's `…_DELIVERY_RECEIVED` entry (logged before any check)
 records a tombstone as `"null payload (tombstone)"`. The DLQ is the authoritative record of them,
 and it keeps the payload so it can be replayed.
@@ -309,8 +310,8 @@ rather than `204` — htmx never swaps a `204`, and the empty swap is what clear
 
 ## Multi-item input: `Purchase`
 
-`/api/products/purchase`, the `cashpoint-purchases` Kafka topic, and `/shop/checkout` all carry a
-*list* of items. The item itself follows the usual shape — `PurchaseItem(@NotBlank productName,
+`/api/products/purchase` and `/shop/checkout` both carry a *list* of items (the cashpoint sends one
+`ITEM_PICKED` per product instead, parsed as a single `Pick` - see below). The item itself follows the usual shape — `PurchaseItem(@NotBlank productName,
 @Min(1) @Max(50) quantity) implements ParsedPurchaseItem` — and a small aggregate on top makes the whole
 request **all-or-nothing**:
 
@@ -334,9 +335,6 @@ fully valid basket — one bad item rejects the whole request, nothing is deduct
 The invalid branch follows the usual boundary split:
 
 - `ProductApiReceiver.purchase` — `400`, body is `invalid.messages()` as a JSON array.
-- `CashpointReceiver` (Kafka) — audit log `"CashpointReceiver: INVALID"` with
-  `"<items>: <messages>"`, then keep consuming. As with the delivery receivers, every message is
-  first logged as `"CashpointReceiver: PURCHASE_RECEIVED"`, before any check.
 - `ShopReceiver.checkout` — re-renders the shop page with status `400` and a list of errors, each
   prefixed with the **product name** rather than `items[i]` (a shop user can't map an index to a
   row). Rows with a blank or `0` quantity are filtered out *before* parsing: that is cart semantics
@@ -359,15 +357,20 @@ its own sealed type — not as a `ConstraintViolation`:
   there. `InventoryService.deductAll` locks each product row (`SELECT ... FOR UPDATE`) in
   product-name order inside one transaction, so concurrent customers can never both buy the last
   item, and never deadlock.
-- **Physical store** (`cashpoint-purchases`) → `PurchaseHandler.recordStoreSale(Purchase)` never rejects:
-  the goods have already left the shelf, so selling more than is on record means the inventory was
-  wrong. Stock is capped at `0` and the gap is audit-logged as `STOCK_DISCREPANCY`.
+- **Physical store** (`cashpoint-cart-events`) → the stock is reserved as it goes into the cart.
+  `CashpointReceiver` parses each `ITEM_PICKED` with `Pick.parse(cartId, productName, wanted)`
+  (`@NotBlank @Size(max = 64)` cart id, `@NotBlank` product, `@Min(0) @Max(50)` wanted); an invalid one
+  is audit-logged `"CashpointReceiver: INVALID"` with `"cart <id>: <product> wanted=<n>: <messages>"`
+  (each message prefixed with its parameter, e.g. `wanted: must be less than or equal to 50`), then
+  the channel keeps consuming. A valid `Pick` goes to `CartHandler.pick`, which is never rejected
+  either: like at the shelf, the customer gets `min(wanted, what is there)` - a business outcome
+  (`PickResult.Reserved` with what was reserved), not a violation. The checkout at the till sells
+  what the cart holds, so it cannot fail on stock (`CheckoutResult`).
 
-Both go through the same SPI method, `deductAll(quantities, OnShortage)` — same locking, same
-transaction; the `REJECT`/`CAP_AT_ZERO` policy is the only difference.
+Both lock the stock row (`SELECT ... FOR UPDATE`), so two customers never both get the last item.
 
 Upper limits *are* validation, since they only depend on the input: `@Max(2000)` per order,
-`@Max(50)` per purchase item (at the cashpoint too), `@Max(10_000)` per delivery.
+`@Max(50)` per purchase item (and per product in a cart), `@Max(10_000)` per delivery.
 
 ## Constructor vs. `parse()`
 

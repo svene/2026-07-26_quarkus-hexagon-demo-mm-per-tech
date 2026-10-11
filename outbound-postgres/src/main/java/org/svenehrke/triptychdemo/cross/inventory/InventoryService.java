@@ -38,7 +38,7 @@ public class InventoryService implements InventoryRepositorySPI {
     /** Locks the rows in the map's (sorted) order, so concurrent calls cannot deadlock. */
     @Override
     @Transactional
-    public StockDeduction deductAll(Location location, SortedMap<String, Integer> quantitiesByName, OnShortage onShortage) {
+    public StockDeduction deductAll(Location location, SortedMap<String, Integer> quantitiesByName) {
         var updated = new ArrayList<Product>();
         var shortages = new ArrayList<Shortage>();
         quantitiesByName.forEach((name, quantity) -> {
@@ -49,7 +49,7 @@ public class InventoryService implements InventoryRepositorySPI {
                 updated.add(stockTable.setAvailable(row.id(), Math.max(0, available - quantity)).toDomain());
             }
         });
-        if (onShortage == OnShortage.REJECT && !shortages.isEmpty()) {
+        if (!shortages.isEmpty()) {
             QuarkusTransaction.setRollbackOnly();
             return new StockDeduction(List.of(), shortages);
         }

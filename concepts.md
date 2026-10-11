@@ -207,22 +207,36 @@ handler logs inside its own boundary. This ensures the audit trail reflects
 The customer purchase flow demonstrates the full event-driven path:
 
 ```
-CashpointStub (scheduler) → cashpoint-purchases (Kafka) → CashpointReceiver → PurchaseHandler
+CashpointStub (scheduler) → cashpoint-cart-events (Kafka) → CashpointReceiver → CartHandler
 ```
 
 `CashpointStub` lives in `external-inbound-kafka`. Like the supplier stubs it is not part of
 the hexagonal architecture — it simulates the checkout systems of the physical stores and emits a
-Kafka message whenever a customer pays. Per store a `StoreSimulation` models its customers: they
+Kafka message whenever a customer takes a product into the cart, and when they pay. Per store a `StoreSimulation` models its customers: they
 arrive along a rush-hour curve, shop and queue for one of the store's tills; the tills limit how many
 customers pay per minute, so a bigger store with more tills sells more. At the rush hour more customers arrive
 than the tills serve, the queue grows until the store is full (its capacity), and who arrives then turns
-away - a lost sale. For each paying customer the stub calls
+away - a lost sale. For each customer who comes in, the stub calls
 `GET /api/locations/{id}/products` via a MicroProfile REST Client to discover what the store has in
-stock, then picks 2–4 of those products at random. Capacity and tills are configuration of the stub
-(`cashpoint-stub.*`), not domain data: the app sees the purchases, and the occupancy reports below.
+stock, and fills a basket from those products (4-15 of them, with the quantities the customer wants). The
+picks are spread over the customer's shopping time, one `ITEM_PICKED` each; paying at the till is the cart's
+`CART_CHECKED_OUT`. Keyed by cart id, so a cart's picks arrive before its checkout. Capacity and tills are
+configuration of the stub (`cashpoint-stub.*`), not domain data: the app sees the carts, and the occupancy
+reports below.
 
 `CashpointReceiver` in `inbound-kafka` is the actual inbound adapter: it receives the Kafka
-message and calls `PurchaseHandler`, exactly as a Kafka delivery receiver calls `InventoryHandler`.
+message and calls `CartHandler`, exactly as a Kafka delivery receiver calls `InventoryHandler`.
+
+**Stock is reserved as it goes into the cart.** Only one customer at a time can take apples from the shelf:
+whoever comes first gets them, the next one gets what is left. `CartHandler.pick` models exactly that with
+the stock row's lock - it reserves `min(wanted, available + already in this cart)` and takes it off the
+available amount at once, so everything that reads the stock (the pages, the reorder trigger, the stub's own
+read) sees reserved units as gone. A pick is never rejected, only capped; it *sets* the cart's quantity, so
+a redelivered pick changes nothing. What the customer wanted is recorded as demand - "wanted 5, got 3" is
+lost demand the reorder levels learn from. The checkout sells what the cart holds and cannot fail on stock;
+a cart is checked out once, so a redelivered checkout sells nothing twice. Store carts don't expire: what is
+picked is bought. On `/locations` each location shows what its open carts hold - in a store mostly the carts
+of the customers queuing for a till, so the reserved stock piles up where the tills are the bottleneck.
 
 ## Store occupancy: a snapshot topic, and tills behind an outbound port
 
@@ -259,10 +273,11 @@ last demo day), not from counting purchases in the app: a current value can be r
 harm, and with two pods each pod only sees its own partitions.
 
 The sales themselves - the input to that flow - show next to the restocking they trigger: every completed
-purchase (each cashpoint sale, and each online checkout that was not rejected) is stored with its number of
-products and units (table `purchase`, the last 30 min per location), and each location's section on
-`/locations` lists its latest 10 above its requests to the DC. Unlike the occupancy history these are
-events, not snapshots: a redelivered cashpoint message adds a second row, just as it deducts twice.
+purchase (each store cart checked out with anything in it, and each online checkout that was not rejected) is
+stored with its number of products and units (table `purchase`, the last 30 min per location), and each
+location's section on `/locations` lists its latest 10 above its requests to the DC. Unlike the occupancy
+history these are events, not snapshots; a redelivered checkout still adds no second row, since a cart is
+checked out once (the checked-out cart is kept for 30 min to recognize it).
 
 `PurchaseHandler` is also reachable directly via the REST endpoint (`/api/products/purchase`), which
 bypasses Kafka entirely and is what tests and tooling use to drive a purchase synchronously.
@@ -270,7 +285,7 @@ bypasses Kafka entirely and is what tests and tooling use to drive a purchase sy
 The `/shop` HTML page reaches the same port for a different reason: it is not a simulation at all,
 but the actual online-shopping channel — a customer who is not physically in the store, buying
 through a browser instead of a till. See the next section for how `PurchaseHandler` serves both of these
-callers, plus the physical cashpoint, without knowing which one it is.
+callers without knowing which one it is, and how the physical cashpoint reaches it through `CartHandler`.
 
 ---
 
@@ -281,12 +296,13 @@ without any change to the core:
 
 | Adapter | Technology | Use case |
 |---|---|---|
-| `CashpointReceiver` | Kafka (`cashpoint-purchases`) | Physical cashpoint: payment terminal emits an event when a customer pays in-store |
+| `CashpointReceiver` | Kafka (`cashpoint-cart-events`) | Physical cashpoint: the store's checkout system reports each pick into a cart and the payment at the till |
 | `ShopReceiver` | HTML form (`POST /shop/checkout`) | Online shop: a customer submits a basket through the browser |
 | `ProductApiReceiver` | REST (`POST /api/products/purchase`) | Any script or external frontend submitting a purchase directly |
 
-All three adapters translate a different external event into a call on the same `PurchaseHandler`
-(`recordStoreSale()` for the cashpoint, `checkout()` for the two online channels).
+All three adapters translate a different external event into a completed purchase recorded by the same
+`PurchaseHandler`: `checkout()` for the two online channels; the cashpoint goes through `CartHandler`, whose
+checkout hands the cart's reserved lines to `PurchaseHandler.record()`.
 The core is unaware of how the purchase arrived. Adding a fourth channel — say a mobile push
 notification or a voice assistant — would mean adding one more adapter class with zero changes to
 `PurchaseHandler`.

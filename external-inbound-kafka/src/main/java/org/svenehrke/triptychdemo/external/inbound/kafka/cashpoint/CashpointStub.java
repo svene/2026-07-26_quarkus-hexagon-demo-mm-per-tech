@@ -21,8 +21,10 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.random.RandomGenerator;
 
 /**
- * The checkout systems of the physical stores: one {@link StoreSimulation} per store, one purchase per customer
- * who pays at a till, and every {@value #REPORT_EVERY_SECONDS} s each store's occupancy (door counters and tills).
+ * The checkout systems of the physical stores: one {@link StoreSimulation} per store. A customer who comes in picks
+ * a {@link Basket}, one product after the other while shopping ({@link PickSchedule}) - each pick an
+ * {@link CartEvent.ItemPicked} - and paying at a till is the cart's {@link CartEvent.CartCheckedOut}. Keyed by cart, so
+ * a cart's events stay in order. Every {@value #REPORT_EVERY_SECONDS} s each store's occupancy (door counters, tills).
  */
 @ApplicationScoped
 public class CashpointStub {
@@ -41,14 +43,15 @@ public class CashpointStub {
     ProductsApiClient productsApiClient;
 
     @Inject
-    @Channel("cashpoint-purchases-out")
-    Emitter<PurchaseRequest> emitter;
+    @Channel("cashpoint-cart-events-out")
+    Emitter<CartEvent> emitter;
 
     @Inject
     @Channel("store-occupancy-out")
     Emitter<OccupancyMessage> occupancyEmitter;
 
     private List<StoreSimulation> stores;
+    private final PickSchedule picks = new PickSchedule();
     /** Till changes from {@link CashpointTillsStub} (another thread), applied by the next tick. */
     private final Map<String, Integer> requestedTills = new ConcurrentHashMap<>();
     private Instant lastTick;
@@ -79,11 +82,14 @@ public class CashpointStub {
         var elapsed = lastTick == null ? Duration.ZERO : Duration.between(lastTick, now);
         lastTick = now;
         boolean report = lastReport == null || !now.isBefore(lastReport.plus(REPORT_EVERY));
+        var random = ThreadLocalRandom.current();
         for (var store : stores) {
             var tills = requestedTills.remove(store.storeId());
             if (tills != null) store.setTills(tills);
-            int paid = store.tick(now, elapsed);
-            if (paid > 0) checkout(store.storeId(), paid);
+            var tick = store.tick(now, elapsed);
+            if (!tick.entered().isEmpty()) planPicks(store.storeId(), tick.entered(), now, random);
+            picks.due(now).forEach(this::send);
+            tick.paid().forEach(cartId -> checkout(store.storeId(), cartId));
             // right after a till change, too: the page shows its effect at once
             if (report || tills != null) reportOccupancy(store.report(now));
         }
@@ -102,8 +108,11 @@ public class CashpointStub {
             .addMetadata(OutgoingKafkaRecordMetadata.<String>builder().withKey(occupancy.storeId()).build()));
     }
 
-    /** One purchase ({@link Basket}) per paying customer, from what the store has in stock; nothing in stock → no purchase. */
-    private void checkout(String storeId, int customers) {
+    /**
+     * A {@link Basket} per customer who came in, from the products the store has in stock (one read for all of them);
+     * the stock unreadable or empty → they pick nothing.
+     */
+    private void planPicks(String storeId, List<StoreSimulation.Entered> entered, Instant now, RandomGenerator random) {
         List<ProductInfo> available;
         try {
             available = productsApiClient.listProducts(storeId).stream()
@@ -112,11 +121,24 @@ public class CashpointStub {
         } catch (Exception e) {
             return;
         }
-        if (available.isEmpty()) return;
-
-        var random = ThreadLocalRandom.current();
-        for (int c = 0; c < customers; c++) {
-            emitter.send(new PurchaseRequest(storeId, Basket.pick(available, random)));
+        for (var customer : entered) {
+            picks.plan(storeId, customer.cartId(), Basket.pick(available, random), now, customer.doneShopping(), random);
         }
+    }
+
+    /** The cart's last picks first (if any are still planned); a cart nothing went into is no purchase. */
+    private void checkout(String storeId, String cartId) {
+        var checkout = picks.checkout(cartId);
+        checkout.remaining().forEach(this::send);
+        if (checkout.hadPicks()) send(new CartEvent.CartCheckedOut(storeId, cartId));
+    }
+
+    private void send(PickSchedule.Planned pick) {
+        send(new CartEvent.ItemPicked(pick.storeId(), pick.cartId(), pick.item().productName(), pick.item().quantity()));
+    }
+
+    private void send(CartEvent event) {
+        emitter.send(Message.of(event)
+            .addMetadata(OutgoingKafkaRecordMetadata.<String>builder().withKey(event.cartId()).build()));
     }
 }

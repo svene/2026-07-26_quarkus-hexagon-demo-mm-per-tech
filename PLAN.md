@@ -1382,7 +1382,7 @@ Spike code is the real code for steps 1-3 (kept, not yet staged); the two throwa
 
 Out of scope: a schema-evolution demo (v2 with a defaulted field, a rejected incompatible change) - possible follow-up.
 
-## cart-reservations: Stock is reserved as it goes into the cart (PLANNED, awaiting approval)
+## cart-reservations: Stock is reserved as it goes into the cart (store phase DONE 2026-10-11, online phase open)
 
 Added 2026-10-11 at the user's request, after an elaboration. Today a shortage is found only at checkout: online the
 whole purchase is rejected (409, `OnShortage.REJECT`); in a store the sale is recorded anyway, stock capped at 0 and
@@ -1487,6 +1487,36 @@ Risks / to watch:
 
 Out of scope: partial fulfilment / backorders online beyond the capped hint; a countdown of the reservation time in
 the shop; simulating theft or damage (which would bring store discrepancies, and an expiry/fallback, back).
+
+### Store phase (APPROVED 2026-10-11, implemented, staged)
+
+Steps 1, 3, 4, 5, the store parts of 7-9. Deviations and details:
+- **Lock order cart → stock row** (the plan said stock → cart): the later online expiry goes cart → stock, so a
+  pick has to as well, or the two could deadlock.
+- **A checked-out cart is kept** (status `CHECKED_OUT`, without its lines, 30 min like the purchases) instead of
+  deleted: otherwise a redelivered pick after the checkout would open the cart again and its reservation would never
+  be sold (store carts don't expire), and a redelivered checkout couldn't be told from an unknown cart. So
+  `V8__cart.sql` has `status` and `updatedAt`; `expiresAt` comes with the online phase.
+- `cart` / `cart_line` keyed by `(locationId, cartId)`: the cart id is the checkout system's, a string (≤ 64), not a
+  UUID. `Pick(cartId, productName, wanted 0-50)`; 0 takes the product out of the cart.
+- New `InventoryEvent` `CartCheckedOut(location)`: a checkout changes no stock, but the Purchases table and the
+  carts on `/locations` must re-fetch. `PurchaseHandler.record(location, purchase)` stores a cart's purchase;
+  `checkout` (online) unchanged in behaviour.
+- One topic `cashpoint-cart-events` with a Jackson `type` property (`ITEM_PICKED`, `CART_CHECKED_OUT`); no / an
+  unknown type, a missing `storeId` / `cartId` / `wanted` → DLQ.
+- Stub: `StoreSimulation.tick` returns who entered (cart id, end of shopping) and which carts were paid;
+  `PickSchedule` spreads the basket's picks over the shopping time; the basket's quantities are no longer capped at
+  the stock; a cart nothing went into is not checked out.
+- `/locations`: "N units in M carts" next to the Stock heading, an *In carts* column.
+- e2e: nothing added - the e2e server runs without the cashpoint stub and e2e has no Kafka producer; the in-carts
+  display is covered by `CashpointViaKafkaFlowTest` (fragment JSON). It gets its e2e test with the online phase,
+  whose picks are HTTP.
+- Tests: `PickTest` (core), `PickScheduleTest`, `StoreSimulationTest` +1, `BasketTest` (uncapped),
+  `CashpointViaKafkaFlowTest` rewritten (9: reserve + checkout, first come first served, concurrent picks of the last
+  units, set-not-add + demand, redelivered checkout / late pick, multi-product cart, unknown product / cart, invalid
+  pick, non-store), `KafkaMalformedMessageTest` (cart events), `AutoReplenishmentFlowTest` sells via carts,
+  `AdminReceiverTest` (reset deletes carts).
+- Not yet watched in the dev app.
 
 ## Open questions
 

@@ -32,7 +32,7 @@ class BasketTest {
     void mostly_one_unit_per_product_up_to_a_multipack_of_6_about_15_units_per_basket() {
         var random = new SplittableRandom(42);
         var baskets = IntStream.range(0, CUSTOMERS).mapToObj(i -> Basket.pick(WELL_STOCKED, random)).toList();
-        var quantities = baskets.stream().flatMap(List::stream).mapToInt(PurchaseRequestItem::quantity).toArray();
+        var quantities = baskets.stream().flatMap(List::stream).mapToInt(BasketItem::quantity).toArray();
 
         assertThat(IntStream.of(quantities).min().orElseThrow()).isEqualTo(1);
         assertThat(IntStream.of(quantities).max().orElseThrow()).isEqualTo(6);
@@ -42,16 +42,16 @@ class BasketTest {
     }
 
     @Test
-    void never_more_than_in_stock() {
+    void the_quantities_are_what_the_customer_wants_not_capped_at_the_stock() {
+        // the pick reserves at most what is there: wanting more than that is lost demand
         var scarce = List.of(new ProductInfo("Apple", "FRUIT", 1), new ProductInfo("Milk", "DAIRY", 2));
         var random = new SplittableRandom(42);
 
-        for (int i = 0; i < 1000; i++) {
-            var basket = Basket.pick(scarce, random);
-            assertThat(basket).hasSize(2);
-            assertThat(basket).allSatisfy(item -> assertThat(item.quantity())
-                .isBetween(1, item.productName().equals("Apple") ? 1 : 2));
-        }
+        var baskets = IntStream.range(0, 1000).mapToObj(i -> Basket.pick(scarce, random)).toList();
+
+        assertThat(baskets).allSatisfy(basket -> assertThat(basket).hasSize(2));
+        assertThat(baskets.stream().flatMap(List::stream).filter(i -> i.productName().equals("Apple")))
+            .anySatisfy(item -> assertThat(item.quantity()).isGreaterThan(1));
     }
 
     @Test

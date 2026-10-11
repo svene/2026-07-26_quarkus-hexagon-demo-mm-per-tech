@@ -23,7 +23,7 @@ policy ->> auto: fireAsync(LevelsRecalculated)
 auto -> handler: replenishAllIfLow(DC products)\n(every store and the online FC)
 
 == after a sale (PurchaseHandler: deductAll, recordDemand) ==
-[->> auto: fireAsync(StockDeducted(location, productNames))
+[->> auto: fireAsync(StockChanged(location, productNames))
 auto -> handler: replenishIfLow(location, productNames)
 
 == replenishIfLow, per product ==

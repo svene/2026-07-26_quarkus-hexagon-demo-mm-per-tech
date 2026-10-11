@@ -4,6 +4,10 @@ import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.SplittableRandom;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -33,9 +37,12 @@ class StoreSimulationTest {
     private static Run run(StoreSimulation store, Instant from, Duration duration) {
         var run = new Run();
         for (var now = from.plus(TICK); !now.isAfter(from.plus(duration)); now = now.plus(TICK)) {
-            int paid = store.tick(now, TICK);
+            var tick = store.tick(now, TICK);
+            int paid = tick.paid().size();
             run.paid += paid;
             if (paid > 0 && run.firstPayment == null) run.firstPayment = now;
+            for (var entered : tick.entered()) run.entered.put(entered.cartId(), entered);
+            for (var cartId : tick.paid()) run.paidCarts.add(new PaidCart(cartId, now));
         }
         return run;
     }
@@ -43,7 +50,11 @@ class StoreSimulationTest {
     private static final class Run {
         long paid;
         Instant firstPayment;
+        final Map<String, StoreSimulation.Entered> entered = new HashMap<>();
+        final List<PaidCart> paidCarts = new ArrayList<>();
     }
+
+    private record PaidCart(String cartId, Instant at) {}
 
     @Test
     void every_customer_who_entered_pays_exactly_once_or_is_still_inside() {
@@ -54,6 +65,20 @@ class StoreSimulationTest {
         var snapshot = store.snapshot();
         assertThat(snapshot.paid()).isEqualTo(run.paid).isPositive();
         assertThat(snapshot.entered()).isEqualTo(snapshot.paid() + snapshot.occupancy());
+    }
+
+    @Test
+    void every_customer_has_a_cart_of_their_own_which_is_paid_once_after_shopping() {
+        var run = run(store(2), Duration.ofMinutes(10));
+
+        assertThat(run.paidCarts).isNotEmpty();
+        assertThat(run.paidCarts).extracting(PaidCart::cartId).doesNotHaveDuplicates();
+        assertThat(run.paidCarts).allSatisfy(paid -> {
+            var entered = run.entered.get(paid.cartId());
+            assertThat(entered).as("the paid cart came in").isNotNull();
+            // the picks are spread over the shopping, so they are all done before the till
+            assertThat(paid.at()).isAfter(entered.doneShopping());
+        });
     }
 
     @Test

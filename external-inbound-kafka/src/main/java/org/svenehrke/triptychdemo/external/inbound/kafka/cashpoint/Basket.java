@@ -6,9 +6,10 @@ import java.util.List;
 import java.util.random.RandomGenerator;
 
 /**
- * What one customer buys at a till, from what the store has in stock: a supermarket basket of 4-15 different
+ * What one customer takes into their cart while shopping: a supermarket basket of 4-15 different
  * products, most often about 8, mostly one unit each, now and then two or a multipack of 3-6 - about 9 products and
- * 16 units on average. Never more than the store has in stock.
+ * 16 units on average. Only products the store has in stock, but the quantities are what the customer wants: the
+ * pick reserves at most what is there.
  */
 final class Basket {
 
@@ -23,12 +24,12 @@ final class Basket {
     private Basket() {}
 
     /** {@code available}: products with stock; empty → an empty basket. */
-    static List<PurchaseRequestItem> pick(List<ProductInfo> available, RandomGenerator random) {
+    static List<BasketItem> pick(List<ProductInfo> available, RandomGenerator random) {
         var shuffled = new ArrayList<>(available);
         Collections.shuffle(shuffled, random);
         int count = Math.min(productCount(random), shuffled.size());
         return shuffled.subList(0, count).stream()
-            .map(p -> new PurchaseRequestItem(p.name(), Math.min(quantity(random), p.availableAmount())))
+            .map(p -> new BasketItem(p.name(), quantity(random)))
             .toList();
     }
 

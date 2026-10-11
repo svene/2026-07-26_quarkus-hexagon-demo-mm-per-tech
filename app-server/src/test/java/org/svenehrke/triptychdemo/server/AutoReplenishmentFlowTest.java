@@ -1,13 +1,12 @@
 package org.svenehrke.triptychdemo.server;
 
+import org.svenehrke.triptychdemo.cross.cart.CartHandler;
+import org.svenehrke.triptychdemo.cross.cart.Pick;
 import org.svenehrke.triptychdemo.cross.inventory.InventoryRepositorySPI;
 import org.svenehrke.triptychdemo.cross.location.Location;
 import org.svenehrke.triptychdemo.cross.location.Locations;
 import org.svenehrke.triptychdemo.cross.location.Store;
 import org.svenehrke.triptychdemo.cross.products.ProductType;
-import org.svenehrke.triptychdemo.cross.purchase.Purchase;
-import org.svenehrke.triptychdemo.cross.purchase.PurchaseHandler;
-import org.svenehrke.triptychdemo.cross.purchase.PurchaseItem;
 import org.svenehrke.triptychdemo.cross.reorder.ReorderPolicyHandler;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.http.ContentType;
@@ -19,6 +18,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -39,7 +39,7 @@ class AutoReplenishmentFlowTest {
     @Inject TestInventoryHelper inventoryHelper;
     @Inject TestAuditLogHelper auditHelper;
     @Inject InventoryRepositorySPI inventory;
-    @Inject PurchaseHandler purchaseHandler;
+    @Inject CartHandler cartHandler;
     @Inject ReorderPolicyHandler reorderPolicyHandler;
 
     @BeforeEach
@@ -74,7 +74,7 @@ class AutoReplenishmentFlowTest {
     @Test
     void the_period_close_learns_the_levels_and_starts_a_new_period() {
         inventory.addAmount(Locations.DC, "Apple", ProductType.FRUIT, 0);
-        // capped at 0: the goods are gone anyway, and the demand counts in full
+        // nothing there to reserve, but the demand counts in full
         sell(Locations.BERN, "Apple", 20);
 
         reorderPolicyHandler.closePeriod();
@@ -189,8 +189,11 @@ class AutoReplenishmentFlowTest {
             .containsOnly("PENDING").hasSize(4);
     }
 
+    /** A customer picks the product into a cart of their own (that reserves the stock) and pays at a till. */
     private void sell(Store store, String productName, int quantity) {
-        purchaseHandler.recordStoreSale(store, new Purchase(List.of(new PurchaseItem(productName, quantity))));
+        var cartId = UUID.randomUUID().toString();
+        cartHandler.pick(store, new Pick(cartId, productName, quantity));
+        cartHandler.checkout(store, cartId);
     }
 
     private static io.restassured.response.Response checkout(String productName, int quantity) {

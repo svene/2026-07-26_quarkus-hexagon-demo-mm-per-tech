@@ -2,7 +2,7 @@ package org.svenehrke.triptychdemo.cross.replenishment;
 
 import org.svenehrke.triptychdemo.cross.auditlog.AuditLogHandler;
 import org.svenehrke.triptychdemo.cross.inventory.LevelsRecalculated;
-import org.svenehrke.triptychdemo.cross.inventory.StockDeducted;
+import org.svenehrke.triptychdemo.cross.inventory.StockChanged;
 import org.svenehrke.triptychdemo.cross.location.Locations;
 import org.svenehrke.triptychdemo.cross.location.Replenished;
 import org.svenehrke.triptychdemo.cross.products.Product;
@@ -35,7 +35,7 @@ public class AutoReplenishmentReceiver {
     @Inject
     AuditLogHandler auditLog;
 
-    void onStockDeducted(@ObservesAsync StockDeducted event) {
+    void onStockChanged(@ObservesAsync StockChanged event) {
         if (enabled.get()) replenishIfLow(event.location(), event.productNames());
     }
 

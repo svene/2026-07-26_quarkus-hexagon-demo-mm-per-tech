@@ -297,7 +297,9 @@ InventoryEventsReceiver.events()   → text/event-stream, never ends
 ├─ InventoryEventBroadcaster.events()   (inbound-http-html, JDK Flow.Publisher fed by @ObservesAsync InventoryEvent)
 │  └─ event: inventoryChanged per InventoryEvent, fired by core via AsyncEvents (fireAsync, on a virtual thread) after a committed change:
 │     ├─ DeliveredToDc          ← InventoryHandler.update*Amount()   (every Kafka delivery)
-│     ├─ StockDeducted          ← PurchaseHandler.deduct()           (shop/JSON API checkout, cashpoint sale; only if something was deducted)
+│     ├─ StockChanged           ← PurchaseHandler.checkout()         (completed shop/JSON API checkout)
+│     │                         ← CartHandler.pick()                 (a pick into a store's cart that changed the reservation)
+│     ├─ CartCheckedOut         ← CartHandler.checkout()             (a store's cart paid at a till)
 │     ├─ ReplenishmentChanged   ← ReplenishmentHandler               (every request, fulfil, reject, automatic request; fulfilPending per location served; shipment arrival)
 │     ├─ LevelsRecalculated     ← ReorderPolicyHandler.closePeriod() (end of every demand period)
 │     └─ InventoryReset         ← ResetHandler.reset()               (POST /admin/reset)
@@ -315,13 +317,13 @@ ShopReceiver.checkout(productNames[], quantities[])
    ├─ AuditLogSPI.log("PURCHASE_PROCESSING")
    │  └─ AuditLogService (outbound-mongodb)
    │     └─ MongoDB
-   ├─ InventoryRepositorySPI.deductAll(ONLINE, quantities, REJECT)  (one transaction, all-or-nothing)
+   ├─ InventoryRepositorySPI.deductAll(ONLINE, quantities)  (one transaction, all-or-nothing)
    │  └─ InventoryService (outbound-postgres)
    │     └─ PostgreSQL (SELECT ... FOR UPDATE per product, sorted by name)
    ├─ InventoryRepositorySPI.recordDemand(ONLINE, quantities)   (own transaction: a rejected checkout is demand, too)
    ├─ PurchaseRepositorySPI.append(ONLINE, purchase, now, keepSince)   (if completed: products, units; rows older than 30 min dropped)
    │  └─ PurchaseService (outbound-postgres) → PostgreSQL (purchase)
-   ├─ AsyncEvents.fire(StockDeducted)   (if something was deducted; see Automatic Replenishment below)
+   ├─ AsyncEvents.fire(StockChanged)   (if completed; see Automatic Replenishment below)
    └─ Completed: AuditLogSPI.log("INVENTORY_DEDUCTED") → 200 UiResponse(ShopPage), fresh page
       Rejected:  AuditLogSPI.log("PURCHASE_REJECTED") → 409 UiResponse(ShopPage) with shortage messages, nothing deducted
          └─ AuditLogService (outbound-mongodb)
@@ -341,13 +343,16 @@ LocationReceiver.page()   → UiResponse(LocationsPage, {locations: [inventory p
                             fragments below)
 ```
 
-#### GET /locations/{id}/inventory-fragment - Stock, Purchases and Requests
+#### GET /locations/{id}/inventory-fragment - Stock, Carts, Purchases and Requests
 Fetched per section on every `inventoryChanged` event and morphed into it; the ids inside carry the location id.
 ```
-LocationReceiver.inventoryFragment(id)   → UiResponse(LocationInventory, {locationId, locationName, products, purchases, requests})
+LocationReceiver.inventoryFragment(id)   → UiResponse(LocationInventory, {locationId, locationName, products, cartUnits, openCarts, purchases, requests})
 ├─ ProductsHandler.listAllLocations()   (every product the DC carries, with its stock and learned levels here)
 │  └─ InventoryRepositorySPI.findAllLocations()
 │     └─ InventoryService (outbound-postgres) → PostgreSQL
+├─ CartHandler.summary(location)   (units reserved per product in the open carts, number of open carts)
+│  └─ CartRepositorySPI.summary()
+│     └─ CartService (outbound-postgres) → PostgreSQL (cart, cart_line)
 ├─ PurchaseHandler.listRecent(location, 10)   (completed purchases, newest first)
 │  └─ PurchaseRepositorySPI.findRecent()
 │     └─ PurchaseService (outbound-postgres) → PostgreSQL (purchase)
@@ -448,13 +453,13 @@ ProductApiReceiver.purchase(request)
    ├─ AuditLogSPI.log("PURCHASE_PROCESSING")
    │  └─ AuditLogService (outbound-mongodb)
    │     └─ MongoDB
-   ├─ InventoryRepositorySPI.deductAll(ONLINE, quantities, REJECT)  (one transaction, all-or-nothing)
+   ├─ InventoryRepositorySPI.deductAll(ONLINE, quantities)  (one transaction, all-or-nothing)
    │  └─ InventoryService (outbound-postgres)
    │     └─ PostgreSQL (SELECT ... FOR UPDATE per product, sorted by name)
    ├─ InventoryRepositorySPI.recordDemand(ONLINE, quantities)   (own transaction: a rejected checkout is demand, too)
    ├─ PurchaseRepositorySPI.append(ONLINE, purchase, now, keepSince)   (if completed: products, units; rows older than 30 min dropped)
    │  └─ PurchaseService (outbound-postgres) → PostgreSQL (purchase)
-   ├─ AsyncEvents.fire(StockDeducted)   (if something was deducted; see Automatic Replenishment below)
+   ├─ AsyncEvents.fire(StockChanged)   (if completed; see Automatic Replenishment below)
    └─ Completed: AuditLogSPI.log("INVENTORY_DEDUCTED") → 204
       Rejected:  AuditLogSPI.log("PURCHASE_REJECTED") → 409 with shortage messages, nothing deducted
          └─ AuditLogService (outbound-mongodb)
@@ -525,9 +530,9 @@ DcSeedReceiver.onStart (StartupEvent → Vert.x timer, 5 s, virtual thread) / on
         FC pull from the DC at the next period close (cold start)
 ```
 
-#### Event: StockDeducted (after a checkout or a cashpoint sale)
+#### Event: StockChanged (after an online checkout or a pick into a store's cart)
 ```
-AutoReplenishmentReceiver.onStockDeducted (@ObservesAsync)
+AutoReplenishmentReceiver.onStockChanged (@ObservesAsync)
 └─ ReplenishmentHandler.replenishIfLow(location, productNames)
    ├─ ReplenishmentRepositorySPI.requestIfLow(location, productName)   per product, one transaction
    │  └─ ReplenishmentService (outbound-postgres) → PostgreSQL
@@ -569,6 +574,32 @@ ShipmentArrivalReceiver.receive(message)   (inbound-kafka)
    │     (shipment FOR UPDATE if IN_TRANSIT, then location row; available += quantity, shipment ARRIVED)
    ├─ AuditLogSPI.log("SHIPMENT_ARRIVED") / ("SHIPMENT_ARRIVAL_IGNORED")   unknown or arrived already
    └─ AsyncEvents.fire(ReplenishmentChanged(location))   if booked
+```
+
+#### Kafka: cashpoint-cart-events (a store's checkout system reports its carts)
+```
+CashpointStub (external-inbound-kafka; a pick per basket product while shopping, a checkout at the till; key = cartId)
+→ cashpoint-cart-events →
+CashpointReceiver.receive(message)   (inbound-kafka)
+├─ AuditLogHandler.log("ITEM_PICKED_RECEIVED") / ("CART_CHECKED_OUT_RECEIVED")
+├─ null payload, no/unknown type, missing storeId / cartId / wanted → DLQ (cashpoint-cart-events-dlq)
+├─ storeId no store, or Pick.parse() invalid → AuditLogHandler.log("INVALID"), skipped
+├─ ITEM_PICKED → CartHandler.pick(store, pick)
+│  ├─ CartRepositorySPI.reserve(store, pick, now)   one transaction
+│  │  └─ CartService (outbound-postgres) → PostgreSQL
+│  │     (cart FOR UPDATE, created on the first pick; checked out → CartClosed. Then the stock row FOR UPDATE:
+│  │      cart line = min(wanted, available + already reserved), the difference off stock.availableAmount)
+│  ├─ InventoryRepositorySPI.recordDemand(store, raised wanted)   own transaction: wanting more than there is counts
+│  ├─ AsyncEvents.fire(StockChanged(store, product))   if the reservation changed (→ auto-replenishment, live pages)
+│  └─ AuditLogSPI.log("ITEM_RESERVED") / ("CART_CLOSED")
+└─ CART_CHECKED_OUT → CartHandler.checkout(store, cartId)
+   ├─ CartRepositorySPI.checkout(store, cartId, now, keepSince)   one transaction
+   │  └─ CartService → PostgreSQL (cart FOR UPDATE; lines read, cart CHECKED_OUT, lines deleted; checked-out carts
+   │     older than 30 min deleted) - no stock change, the picks reserved it
+   ├─ PurchaseHandler.record(store, purchase of the reserved lines)   if anything was reserved
+   │  └─ PurchaseRepositorySPI.append() → PurchaseService → PostgreSQL (purchase)
+   ├─ AsyncEvents.fire(CartCheckedOut(store))
+   └─ AuditLogSPI.log("CART_CHECKED_OUT") / unknown cart ("CART_UNKNOWN") / checked out already ("CART_CLOSED")
 ```
 
 #### Kafka: store-occupancy (a store's checkout system reports its occupancy)

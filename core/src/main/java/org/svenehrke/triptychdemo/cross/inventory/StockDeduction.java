@@ -6,6 +6,6 @@ import java.util.List;
 
 /**
  * Result of {@link InventoryRepositorySPI#deductAll}: the products whose stock changed, and every product
- * that had less stock than requested. With {@link OnShortage#REJECT} and any shortage, {@code updated} is empty.
+ * that had less stock than requested. With any shortage nothing was deducted, so {@code updated} is empty.
  */
 public record StockDeduction(List<Product> updated, List<Shortage> shortages) {}

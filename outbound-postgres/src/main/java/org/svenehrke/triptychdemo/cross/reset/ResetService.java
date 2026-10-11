@@ -1,5 +1,6 @@
 package org.svenehrke.triptychdemo.cross.reset;
 
+import org.svenehrke.triptychdemo.cross.cart.CartTable;
 import org.svenehrke.triptychdemo.cross.inventory.StockTable;
 import org.svenehrke.triptychdemo.cross.purchase.PurchaseTable;
 import org.svenehrke.triptychdemo.cross.purchasing.SupplierOrderTable;
@@ -28,6 +29,9 @@ public class ResetService implements ResetRepositorySPI {
     @Inject
     PurchaseTable purchases;
 
+    @Inject
+    CartTable carts;
+
     @Override
     @Transactional
     public void deleteAll() {
@@ -35,6 +39,7 @@ public class ResetService implements ResetRepositorySPI {
         requests.deleteAll();
         orders.deleteAll();
         purchases.deleteAll();
+        carts.deleteAll();
         stockTable.deleteAll();
     }
 }

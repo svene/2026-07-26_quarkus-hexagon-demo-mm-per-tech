@@ -69,7 +69,7 @@ These events start work in the pod that made the change:
 | Event | Observer | Work |
 |---|---|---|
 | `DeliveredToDc` | `DeliveryEventReceiver` | `fulfilPending` (serve pending requests from the delivery) |
-| `StockDeducted` | `AutoReplenishmentReceiver` | `replenishIfLow` (store / online FC requests from the DC) |
+| `StockChanged` | `AutoReplenishmentReceiver` | `replenishIfLow` (store / online FC requests from the DC) |
 | `DcDemandChanged` | `AutoPurchasingReceiver` | `orderIfLow` (DC orders from the supplier) |
 | `LevelsRecalculated` | both receivers above | `replenishAllIfLow`, `orderIfLow` per DC product |
 
@@ -85,25 +85,28 @@ publishes it, and consumers are idempotent. That is a big step.
 
 Recommended instead: make the system **catch up from the current state** instead of depending on every event.
 - The period close already does this for two of the three: `LevelsRecalculated` triggers `replenishAllIfLow` and
-  `orderIfLow` for every product, so a lost `StockDeducted` or `DcDemandChanged` is repaired within one period (1 min).
+  `orderIfLow` for every product, so a lost `StockChanged` or `DcDemandChanged` is repaired within one period (1 min).
 - Missing: a catch-up for `DeliveredToDc`. Pending requests are only served when the next delivery of that product
   arrives. Add "allocate pending requests of every product that has DC stock" to the period close. A few lines in
   `ReplenishmentHandler` / `ReplenishmentService`; `allocate` is already safe to call repeatedly.
 - The CDI events stay as the fast path, and the period close as the safety net.
 - The transactional outbox stays an optional, separate showcase item, if the demo should show it explicitly.
 
-UI-only events (`ReplenishmentChanged`, `SupplierOrdersChanged`) only feed section 2.
+UI-only events (`ReplenishmentChanged`, `SupplierOrdersChanged`, `CartCheckedOut`) only feed section 2.
 
 ## 4. Kafka consumers: redelivery and partitions (must do / should do)
 
 - **Redelivery must be harmless (must do).** In a rolling update the consumer group rebalances, and a message that was
   processed but whose offset was not yet committed is delivered again to the other pod. Delivery messages carry no id,
-  and `addAmount` / `receiveDelivery` and `recordStoreSale` are not idempotent: a redelivered delivery is counted twice,
-  a redelivered cashpoint sale deducts twice. Fix: a message id in every message (the supplier's delivery id, the
-  cashpoint's receipt id) and a `processed_message` table (the "inbox"), written in the same transaction as the stock
-  change; a known id is skipped. For the demo's own stubs, the stubs generate the id.
+  and `addAmount` / `receiveDelivery` are not idempotent: a redelivered delivery is counted twice. Fix: a message id
+  in every message (the supplier's delivery id) and a `processed_message` table (the "inbox"), written in the same
+  transaction as the stock change; a known id is skipped. For the demo's own stubs, the stubs generate the id.
   Already idempotent: the carrier's `shipment-arrivals` (in-transit transfers) - the shipment row is the inbox, only
-  an `IN_TRANSIT` shipment can arrive. And `store-occupancy`: its messages are snapshots, stored only if newer than the
+  an `IN_TRANSIT` shipment can arrive. The cashpoint's `cashpoint-cart-events` (cart-reservations): a pick *sets* the
+  cart's quantity, and the cart row is the inbox for the checkout - a cart is checked out once, and a pick after its
+  checkout is ignored (a checked-out cart is kept 30 min for that). Keyed by cart id, so a cart's picks and its
+  checkout are on one partition and arrive in order, also across a rebalance; both lock the cart row first, so two
+  pods consuming different carts of the same store only meet at the stock row. And `store-occupancy`: its messages are snapshots, stored only if newer than the
   stored one (one upsert, `StoreOccupancyTable.upsertIfNewer`), so a redelivered report changes nothing.
   The automatic tills (`AutoTillsReceiver`, on `OccupancyChanged`) follow from that: the event fires only in the pod
   that consumed the store's report, so only one pod decides per store, as long as the event stays local (the SSE
@@ -113,8 +116,8 @@ UI-only events (`ReplenishmentChanged`, `SupplierOrdersChanged`) only feed secti
   both from PostgreSQL, so each pod's page shows every store; a redelivered report adds no row (key `(storeId,
   measuredAt)`). Kept in memory instead, each pod would only have its own partitions' stores.
   The purchases (`purchase`, the Purchases tables on `/locations`) are in PostgreSQL, too, so both pods show every
-  location's; but a row is appended per processed sale, so a redelivered cashpoint sale adds a second row - fixed
-  with the same inbox as the deduction.
+  location's. A store's purchase is appended at its cart's checkout, which happens once, so a redelivered checkout
+  adds no second row; so are the open carts (`cart`, `cart_line`), shown on `/locations` by both pods.
 - **Partitions (should do).** With Dev Services every topic has one partition, so only one pod consumes a topic and the
   other one idles (fine for failover, no parallelism). For parallel processing: several partitions per topic, with the
   product name as the message key, so all messages for one product stay in order.

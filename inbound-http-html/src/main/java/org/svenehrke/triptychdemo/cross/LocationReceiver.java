@@ -1,6 +1,7 @@
 package org.svenehrke.triptychdemo.cross;
 
 import org.svenehrke.triptychdemo.cross.auditlog.AuditLogHandler;
+import org.svenehrke.triptychdemo.cross.cart.CartHandler;
 import org.svenehrke.triptychdemo.cross.location.Locations;
 import org.svenehrke.triptychdemo.cross.location.Replenished;
 import org.svenehrke.triptychdemo.cross.location.Store;
@@ -36,8 +37,8 @@ import java.util.Map;
 import java.util.function.Supplier;
 
 /**
- * One page with every store and the online FC (the DC is managed on {@code /admin}): per location its stock, its latest
- * purchases, and requesting more from the DC; per store its occupancy, now and over the last minutes (its tills open and close
+ * One page with every store and the online FC (the DC is managed on {@code /admin}): per location its stock, what is
+ * in the customers' carts, its latest purchases, and requesting more from the DC; per store its occupancy, now and over the last minutes (its tills open and close
  * automatically, see {@code AutoTillsReceiver}).
  */
 @RunOnVirtualThread
@@ -53,6 +54,8 @@ public class LocationReceiver {
     ReplenishmentHandler replenishmentHandler;
     @Inject
     PurchaseHandler purchaseHandler;
+    @Inject
+    CartHandler cartHandler;
     @Inject
     OccupancyHandler occupancyHandler;
     @Inject
@@ -131,13 +134,16 @@ public class LocationReceiver {
 
     /** Every product the DC carries, so one this location has none of can be requested, too. */
     private LocationInventoryVM inventory(Replenished location, List<ProductStock> allProducts) {
+        var carts = cartHandler.summary(location);
         var products = allProducts.stream()
-            .map(p -> new LocationProductRowVM(p.name(), p.type().name(), p.availableAt(location), p.inTransitTo(location),
-                p.estimateAt(location).map(DemandEstimate::avg).orElse(null), p.levelsAt(location).map(LevelsVM::of).orElse(null)))
+            .map(p -> new LocationProductRowVM(p.name(), p.type().name(), p.availableAt(location), carts.reserved(p.name()),
+                p.inTransitTo(location), p.estimateAt(location).map(DemandEstimate::avg).orElse(null),
+                p.levelsAt(location).map(LevelsVM::of).orElse(null)))
             .sorted(Comparator.comparing(LocationProductRowVM::name, String.CASE_INSENSITIVE_ORDER).thenComparing(LocationProductRowVM::type))
             .toList();
         var purchases = purchaseHandler.listRecent(location, PURCHASE_LIMIT).stream().map(PurchaseVM::of).toList();
         var requests = replenishmentHandler.listRecent(location, REQUEST_LIMIT).stream().map(RequestVM::of).toList();
-        return new LocationInventoryVM(location.id(), location.name(), products, purchases, requests);
+        return new LocationInventoryVM(location.id(), location.name(), products, carts.reservedUnits(), carts.openCarts(),
+            purchases, requests);
     }
 }

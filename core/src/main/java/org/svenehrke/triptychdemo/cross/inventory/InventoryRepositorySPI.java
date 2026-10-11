@@ -17,16 +17,16 @@ public interface InventoryRepositorySPI {
 	Product addAmount(Location location, String name, ProductType type, int delta);
 
 	/**
-	 * Deducts all quantities at {@code location} in one transaction. Safe against concurrent callers: rows are
-	 * locked, so two of them can never both take the last item. See {@link OnShortage} for what happens on a
-	 * shortage.
+	 * Deducts all quantities at {@code location} in one transaction, or nothing at all if any product has less stock
+	 * than requested (an online checkout: don't sell what isn't there). Safe against concurrent callers: rows are
+	 * locked, so two of them can never both take the last item.
 	 */
-	StockDeduction deductAll(Location location, SortedMap<String, Integer> quantitiesByName, OnShortage onShortage);
+	StockDeduction deductAll(Location location, SortedMap<String, Integer> quantitiesByName);
 
 	/**
 	 * Adds the quantities customers asked for to the current period's demand, in a transaction of its own - also
-	 * for a sale {@link #deductAll} rejected or capped (a lost sale is still demand). A product the DC has never
-	 * carried is ignored; a product the location has no row for yet gets one (available 0).
+	 * for a checkout {@link #deductAll} rejected, or a pick that got less than wanted (a lost sale is still demand).
+	 * A product the DC has never carried is ignored; a product the location has no row for yet gets one (available 0).
 	 */
 	void recordDemand(Replenished location, SortedMap<String, Integer> quantitiesByName);
 

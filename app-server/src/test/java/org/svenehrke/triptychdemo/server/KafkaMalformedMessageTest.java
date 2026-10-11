@@ -59,7 +59,7 @@ class KafkaMalformedMessageTest {
         @Override
         public Map<String, String> getConfigOverrides() {
             var config = new HashMap<String, String>();
-            for (String channel : List.of("fruit-deliveries", "vegetables-deliveries", "dairy-deliveries", "bakery-deliveries", "cashpoint-purchases")) {
+            for (String channel : List.of("fruit-deliveries", "vegetables-deliveries", "dairy-deliveries", "bakery-deliveries", "cashpoint-cart-events")) {
                 config.put("mp.messaging.incoming.%s.topic".formatted(channel), "probe-" + channel);
                 config.put("mp.messaging.incoming.%s.auto.offset.reset".formatted(channel), "earliest");
                 config.put("mp.messaging.incoming.%s.dead-letter-queue.topic".formatted(channel), "probe-" + channel + "-dlq");
@@ -138,24 +138,29 @@ class KafkaMalformedMessageTest {
 
     @Test
     void broken_cashpoint_structure_goes_to_dlq_and_channel_keeps_consuming() throws Exception {
-        send("probe-cashpoint-purchases", """
-            {"items": null}""");
-        send("probe-cashpoint-purchases", """
-            {"items": [null]}""");
-        send("probe-cashpoint-purchases", """
-            {"items": [{"productName": "Orange", "quantity": 1}]}""");
-        send("probe-cashpoint-purchases", """
-            {"storeId": "bern", "items": [{"productName": "Orange", "quantity": 1}]}""");
+        // no "type": doesn't deserialize at all
+        String untyped = """
+            {"storeId": "bern", "cartId": "c1"}""";
+        send("probe-cashpoint-cart-events", untyped);
+        send("probe-cashpoint-cart-events", """
+            {"type": "ITEM_PICKED", "cartId": "c1", "productName": "Orange", "wanted": 1}""");
+        send("probe-cashpoint-cart-events", """
+            {"type": "ITEM_PICKED", "storeId": "bern", "productName": "Orange", "wanted": 1}""");
+        send("probe-cashpoint-cart-events", """
+            {"type": "ITEM_PICKED", "storeId": "bern", "cartId": "c1", "productName": "Orange"}""");
+        send("probe-cashpoint-cart-events", """
+            {"type": "CART_CHECKED_OUT", "storeId": "bern", "cartId": "probe-unknown"}""");
 
-        assertProcessed("PurchaseHandler: PURCHASE_PROCESSING", "bern: Orange qty=1");
+        assertProcessed("CartHandler: CART_UNKNOWN", "bern cart probe-unknown: nothing to check out");
         // The receipt is logged before the structural checks reject a message.
-        assertThat(auditHelper.findEventDetails("CashpointReceiver: PURCHASE_RECEIVED"))
-            .containsExactly("null: items: null", "null: null", "null: Orange qty=1", "bern: Orange qty=1");
-        var dead = readDlq("probe-cashpoint-purchases-dlq", 3);
-        assertThat(dead).extracting(r -> header(r, "dead-letter-reason"))
-            .containsExactly("items is required", "items must not contain null entries", "storeId is required");
+        assertThat(auditHelper.findEventDetails("CashpointReceiver: ITEM_PICKED_RECEIVED")).containsExactly(
+            "null cart c1: Orange wanted=1", "bern cart null: Orange wanted=1", "bern cart c1: Orange wanted=null");
+        var dead = readDlq("probe-cashpoint-cart-events-dlq", 4);
+        assertDeadLetter(dead.getFirst(), untyped, "probe-cashpoint-cart-events");
+        assertThat(dead.subList(1, 4)).extracting(r -> header(r, "dead-letter-reason"))
+            .containsExactly("storeId is required", "cartId is required", "wanted is required");
         assertThat(dead).allSatisfy(r ->
-            assertThat(header(r, "dead-letter-topic")).isEqualTo("probe-cashpoint-purchases"));
+            assertThat(header(r, "dead-letter-topic")).isEqualTo("probe-cashpoint-cart-events"));
     }
 
     @Test

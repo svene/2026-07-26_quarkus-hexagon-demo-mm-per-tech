@@ -15,9 +15,9 @@ user -> receiver: GET /inventory/events (hx-sse:connect)
 receiver -> broadcaster: subscribe events()
 receiver --> user: event: inventoryChanged (on connect)
 
-== an inventory change (Kafka delivery, checkout, cashpoint sale, replenishment request) ==
+== an inventory change (Kafka delivery, checkout, pick into a cart, cart checkout, replenishment request) ==
 handler -> db: receiveDelivery / deductAll / transfer / supplier order (committed)
-handler ->> broadcaster: fireAsync(InventoryEvent)\nDeliveredToDc | StockDeducted | ReplenishmentChanged |\nLevelsRecalculated | DcDemandChanged | SupplierOrdersChanged
+handler ->> broadcaster: fireAsync(InventoryEvent)\nDeliveredToDc | StockChanged | CartCheckedOut | ReplenishmentChanged |\nLevelsRecalculated | DcDemandChanged | SupplierOrdersChanged
 note right of broadcaster
   @ObservesAsync InventoryEvent: one observer for
   all kinds (CDI delivers subtypes to it)

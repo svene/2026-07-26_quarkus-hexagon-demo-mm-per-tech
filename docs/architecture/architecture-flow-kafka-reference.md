@@ -13,11 +13,16 @@ Technical reference for understanding the Kafka-based integration patterns and t
 ### PostgreSQL (outbound-postgres)
 - **InventoryService**: Manages stock per location (DC, 3 stores, online FC)
   - `addAmount(location, …)`: Not used by the deliveries any more (see SupplierOrderService); tests seed stock with it
-  - `deductAll(location, quantities, OnShortage)`: Called by PurchaseHandler - one transaction, rows locked; `REJECT` for online checkouts (shop, JSON API, online FC: nothing deducted on a shortage), `CAP_AT_ZERO` for cashpoint sales (the message's store; never rejects, stock floors at 0)
-  - `recordDemand(location, quantities)`: Called by PurchaseHandler after every sale, own transaction (lost online sales count too)
+  - `deductAll(location, quantities)`: Called by PurchaseHandler for online checkouts (shop, JSON API, online FC) - one transaction, rows locked; nothing deducted on a shortage
+  - `recordDemand(location, quantities)`: Called by PurchaseHandler after every online checkout and by CartHandler after a pick that raised the wanted quantity, own transaction (lost sales count too)
   - `closePeriod()`: Called by ReorderPolicyHandler at the end of each demand period - learns avg/min/max per row, the DC's included
   - `findAll(location)`, `findAllLocations()`: Called by product list endpoints and the admin matrix
   - Storage: `stock` table (StockTable)
+- **CartService**: The stores' carts (cart-reservations)
+  - `reserve(location, pick, now)`: Called by CartHandler for each pick - one transaction, the cart row locked first (created on its first pick), then the stock row; sets the cart line to `min(wanted, available + already reserved)` and takes the difference off `stock.availableAmount` (reserved = no longer available); a checked-out cart → `CartClosed`, nothing changes
+  - `checkout(location, cartId, now, keepSince)`: Called by CartHandler at the till - marks the cart `CHECKED_OUT` and returns its lines (no stock change: the picks reserved it); unknown / already checked out → nothing sold; checked-out carts older than 30 min are deleted
+  - `summary(location)`: units reserved per product and open carts, for `/locations`
+  - Storage: `cart`, `cart_line` tables (CartTable, `V8__cart.sql`)
 - **ReplenishmentService**: Requests of the stores / online FC to the DC, and the transfers serving them
   - `allocate(productName)`: Called by ReplenishmentHandler after each delivery (via the async `DeliveredToDc` event and inbound-event's `DeliveryEventReceiver`) and after automatic requests - shares the DC stock among all pending requests in proportion to what each still needs (`FairShare`)
   - `request`, `fulfil`, `reject`: Called from the location page and head office; each is one transaction with the stock transfer
@@ -39,7 +44,7 @@ Technical reference for understanding the Kafka-based integration patterns and t
   - Storage: `store_occupancy` table (StoreOccupancyTable, migration V4) - one row per store; `store_occupancy_history` (StoreOccupancyHistoryTable, migration V6) - every report of the last 30 min; neither is touched by the admin reset (the external system's state)
 
 - **PurchaseService**: The completed purchases per location, for the Purchases tables on `/locations`
-  - `append(location, purchase, purchasedAt, keepSince)`: Called by PurchaseHandler after every completed purchase (every cashpoint sale, an online checkout unless rejected) - one row (distinct products, units), then the location's rows older than 30 min deleted; a redelivered cashpoint message adds a second row
+  - `append(location, purchase, purchasedAt, keepSince)`: Called by PurchaseHandler after every completed purchase (a store cart checked out with anything reserved - via CartHandler - or an online checkout unless rejected) - one row (distinct products, units), then the location's rows older than 30 min deleted; a redelivered checkout adds none (the cart is checked out once)
   - `findRecent(location, limit)`: Called by the `/locations` inventory fragments (latest 10)
   - Storage: `purchase` table (PurchaseTable, migration V7); deleted by the admin reset
 
@@ -177,16 +182,16 @@ Every stub publishes its delivery after the supplier lead time (`supplier-stub.l
   - Outgoing (stub): `mp.messaging.outgoing.shipment-arrivals-out.topic=shipment-arrivals`
   - Incoming: `mp.messaging.incoming.shipment-arrivals.topic=shipment-arrivals`
 
-### Cashpoint Purchase Cycle
+### Cashpoint Cart Cycle
 
-**Topic: cashpoint-purchases**
-- **Producer**: External checkout systems (simulated by CashpointStub: one purchase per customer who pays at a store's till - per store a `StoreSimulation` with its capacity and tills - a full store turns new customers away; the basket comes from the store's stock, read from `GET /api/locations/{id}/products`)
+**Topic: cashpoint-cart-events** (Kafka key: cartId, so a cart's picks arrive before its checkout)
+- **Producer**: External checkout systems (simulated by CashpointStub: per store a `StoreSimulation` with its capacity and tills - a full store turns new customers away; a customer who comes in gets a cart id and a basket from the products the store has in stock, read from `GET /api/locations/{id}/products`, with the quantities they *want*; the picks are spread over the shopping time (`PickSchedule`), paying at the till is the checkout; a cart nothing went into is not checked out)
 - **Consumer**: CashpointReceiver (in inbound-kafka)
-- **Message**: `{storeId, items: [{productName, quantity}]}`; a missing `storeId` goes to the DLQ, an id that is no store is audit-logged `INVALID` and skipped
-- **Flow**: Cashpoint event → PurchaseHandler.recordStoreSale(store, …) → that store's stock deducted (capped at 0; overselling is logged as `STOCK_DISCREPANCY`, never rejected), the sold quantities recorded as demand, the sale stored for the store's Purchases table
+- **Messages** (`"type"` names the message, `CartEventMessage`): `{type: ITEM_PICKED, storeId, cartId, productName, wanted}` - sets the cart's quantity (0 puts it back); `{type: CART_CHECKED_OUT, storeId, cartId}`. No or an unknown `type`, a missing `storeId` / `cartId` / `wanted` go to the DLQ; an id that is no store, or a pick out of range (`Pick.parse`: wanted 0-50), are audit-logged `INVALID` and skipped
+- **Flow**: `ITEM_PICKED` → CartHandler.pick → CartService.reserve: reserves at most what the store has (whoever picks first gets it), the raised wanted quantity recorded as demand, `StockChanged` fired. `CART_CHECKED_OUT` → CartHandler.checkout: the reserved lines become the purchase for the store's Purchases table, `CartCheckedOut` fired; it cannot fail on stock. Both are idempotent (a pick sets a quantity, a cart is checked out once, a pick after the checkout is ignored); store carts don't expire
 - **Config**: 
-  - Incoming: `mp.messaging.incoming.cashpoint-purchases.topic=cashpoint-purchases`
-  - Outgoing (for testing): `mp.messaging.outgoing.cashpoint-purchases-out.topic=cashpoint-purchases`
+  - Incoming: `mp.messaging.incoming.cashpoint-cart-events.topic=cashpoint-cart-events`
+  - Outgoing (stub): `mp.messaging.outgoing.cashpoint-cart-events-out.topic=cashpoint-cart-events`; for testing: `testing-cashpoint-cart-events-out`
 
 ### Store Occupancy (state snapshots)
 
@@ -248,6 +253,6 @@ Every stub publishes its delivery after the supplier lead time (`supplier-stub.l
 | MeatDeliveryReceiver | **← meat-deliveries** | Event | Delivery | Consumes: **meat-deliveries** | PostgreSQL + MongoDB |
 | BakeryDeliveryReceiver | **← bakery-deliveries** | Event | Delivery | Consumes: **bakery-deliveries** | PostgreSQL + MongoDB |
 | NonFoodDeliveryReceiver | **← nonfood-deliveries** | Event | Delivery | Consumes: **nonfood-deliveries** | PostgreSQL + MongoDB |
-| CashpointReceiver | **← cashpoint-purchases** | Event | Purchase | Consumes: **cashpoint-purchases** | PostgreSQL + MongoDB |
+| CashpointReceiver | **← cashpoint-cart-events** | Event | Pick / checkout | Consumes: **cashpoint-cart-events** | PostgreSQL + MongoDB |
 | ShipmentArrivalReceiver | **← shipment-arrivals** | Event | Arrival | Consumes: **shipment-arrivals** | PostgreSQL + MongoDB |
 | StoreOccupancyReceiver | **← store-occupancy** | Event | Snapshot | Consumes: **store-occupancy** | PostgreSQL (MongoDB only if invalid) |

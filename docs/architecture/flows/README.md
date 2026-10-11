@@ -155,7 +155,7 @@ PlantUML sequence diagrams for all primary flows in the supermarket inventory sy
 
 ### Automatic Replenishment
 **File**: `auto-replenishment.puml`
-- **Trigger**: `StockDeducted` (after a sale) or the demand period timer (`DemandPeriodReceiver`, then `LevelsRecalculated`)
+- **Trigger**: `StockChanged` (after an online checkout or a pick into a cart) or the demand period timer (`DemandPeriodReceiver`, then `LevelsRecalculated`)
 - **Flow**: inbound-event Receiver → ReorderPolicyHandler / ReplenishmentHandler → InventoryService / ReplenishmentService → PostgreSQL + AuditLogService → MongoDB
 - **Actions**: period close learns avg/min/max per location and product; a location below its min requests up to max from the DC (AUTOMATIC origin); the DC stock is then shared fairly - after a period close among all locations at once
 - **Returns**: nothing (async)
@@ -208,13 +208,13 @@ PlantUML sequence diagrams for all primary flows in the supermarket inventory sy
 - **Participants**: External checkout system (producer), StoreOccupancyReceiver (consumer), Store manager (page)
 - **Databases**: PostgreSQL (`store_occupancy`), MongoDB (invalid reports only)
 
-### Cashpoint Purchase Event
-**File**: `cashpoint-purchase-event.puml`
-- **Trigger**: External checkout system publishes to `cashpoint-purchases` topic
-- **Technology**: Kafka Event → Kafka Inbound Receiver → Purchase Handler → PostgreSQL + MongoDB
-- **Flow**: Asynchronous event processing; no response sent to external system
+### Cashpoint Cart Events
+**File**: `cashpoint-cart-events.puml`
+- **Trigger**: External checkout system publishes to `cashpoint-cart-events` (key = cartId): an `ITEM_PICKED` per product a customer takes into the cart, a `CART_CHECKED_OUT` when they pay at a till
+- **Technology**: Kafka Event → CashpointReceiver → CartHandler → CartService (PostgreSQL) + PurchaseHandler (purchase) + MongoDB
+- **Flow**: a pick reserves the stock (capped at what is there, sets the cart's quantity); the checkout sells the cart and cannot fail on stock; both are safe to receive twice; no response sent to external system
 - **Participants**: External checkout system (producer only), CashpointReceiver (consumer)
-- **Databases**: PostgreSQL (inventory deduction), MongoDB (audit log)
+- **Databases**: PostgreSQL (`cart`, `cart_line`, stock, `purchase`), MongoDB (audit log)
 - **Note**: This is an indirect flow (not from primary HTTP source)
 
 ## Technology Legend
