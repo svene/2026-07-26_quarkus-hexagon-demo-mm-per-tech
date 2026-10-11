@@ -19,6 +19,9 @@ public sealed interface PickResult {
 		}
 	}
 
-	/** The cart was already checked out (e.g. a pick redelivered after the checkout): nothing reserved. */
+	/**
+	 * The cart is closed - checked out (e.g. a pick redelivered after the checkout) or expired: nothing reserved. An
+	 * online customer picks into a new cart then.
+	 */
 	record CartClosed() implements PickResult {}
 }

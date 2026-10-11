@@ -228,7 +228,7 @@ Which tests cover what (all in `app-server` unless noted):
 | Change in | Tests |
 |---|---|
 | Domain records, parsing, validation (`core`) | `core` unit tests, e.g. `FruitDeliveryTest`, `PurchaseTest`, `DemandEstimateTest` |
-| HTML pages (`inbound-http-html`) | `AdminReceiverTest`, `ShopReceiverTest`, `AuditLogReceiverTest`, `LandingPageTest`, `StaticResourcesTest`; `ShopCartTest` in `inbound-http-html`; the Playwright tests |
+| HTML pages (`inbound-http-html`) | `AdminReceiverTest`, `ShopReceiverTest`, `AuditLogReceiverTest`, `LandingPageTest`, `StaticResourcesTest`; the Playwright tests |
 | JSON API (`inbound-http-jsonapi`) | `ProductApiReceiverTest` |
 | Ordering, deliveries, Kafka topics | `*OrderDeliveryFlowTest`, `SupplierOrderFlowTest`, `SupplierLeadTimeFlowTest` |
 | Stores, shipments, replenishment | `ReplenishmentFlowTest`, `AutoReplenishmentFlowTest`, `ShipmentFlowTest`, `ShipmentTransitFlowTest`, `DcSeedFlowTest`, `AutoPurchasingFlowTest` |

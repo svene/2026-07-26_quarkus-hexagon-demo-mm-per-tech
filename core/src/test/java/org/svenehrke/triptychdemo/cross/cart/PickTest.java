@@ -31,6 +31,24 @@ class PickTest {
 			"cartId: size must be between 0 and 64", "wanted: must be greater than or equal to 0");
 	}
 
+	@ParameterizedTest
+	@ValueSource(strings = {"0", " 7 ", "+3", "50"})
+	void parse_text_accepts_numbers(String wanted) {
+		assertThat(Pick.parse("c1", "Apple", wanted)).isEqualTo(new Pick("c1", "Apple", Integer.parseInt(wanted.trim())));
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = {"abc", "1.5", "1234567890"})
+	void parse_text_rejects_what_is_no_number(String wanted) {
+		assertThat(((ParsedPick.Invalid) Pick.parse("c1", "Apple", wanted)).messages()).containsExactly("wanted: must be a number");
+	}
+
+	@Test
+	void parse_text_applies_the_int_constraints_after_the_conversion() {
+		assertThat(((ParsedPick.Invalid) Pick.parse("c1", "Apple", "-1")).messages())
+			.containsExactly("wanted: must be greater than or equal to 0");
+	}
+
 	@Test
 	void the_constructor_throws_for_invalid_data() {
 		assertThatThrownBy(() -> new Pick("c1", "Apple", 51)).isInstanceOf(IllegalArgumentException.class);

@@ -310,8 +310,8 @@ rather than `204` — htmx never swaps a `204`, and the empty swap is what clear
 
 ## Multi-item input: `Purchase`
 
-`/api/products/purchase` and `/shop/checkout` both carry a *list* of items (the cashpoint sends one
-`ITEM_PICKED` per product instead, parsed as a single `Pick` - see below). The item itself follows the usual shape — `PurchaseItem(@NotBlank productName,
+`/api/products/purchase` carries a *list* of items (the cashpoint and the shop send one pick per product
+instead, parsed as a single `Pick` - see below). The item itself follows the usual shape — `PurchaseItem(@NotBlank productName,
 @Min(1) @Max(50) quantity) implements ParsedPurchaseItem` — and a small aggregate on top makes the whole
 request **all-or-nothing**:
 
@@ -335,13 +335,6 @@ fully valid basket — one bad item rejects the whole request, nothing is deduct
 The invalid branch follows the usual boundary split:
 
 - `ProductApiReceiver.purchase` — `400`, body is `invalid.messages()` as a JSON array.
-- `ShopReceiver.checkout` — re-renders the shop page with status `400` and a list of errors, each
-  prefixed with the **product name** rather than `items[i]` (a shop user can't map an index to a
-  row). Rows with a blank or `0` quantity are filtered out *before* parsing: that is cart semantics
-  ("not in the cart"), not validation. This cart logic lives in `ShopCart` (`inbound-http-html`),
-  next to the receiver. The form's quantities are text, so the shop uses
-  `PurchaseItem.parse(String, String)` (same `@Pattern` text overload as the `XxxOrder`s): a
-  non-numeric quantity is reported as `"<name>: must be a number"` through the same `Invalid`.
 
 An empty item list is not a violation — it parses to an empty `Purchase`, which is a harmless no-op.
 
@@ -351,7 +344,7 @@ A valid `Purchase` can still be impossible to fulfil: there may not be enough st
 the current state, not on the input, so it is decided in the core, after `parse()`, and reported as
 its own sealed type — not as a `ConstraintViolation`:
 
-- **Online** (`/shop/checkout`, `/api/products/purchase`) → `PurchaseHandler.checkout(Purchase)` returns
+- **JSON API** (`/api/products/purchase`) → `PurchaseHandler.checkout(Purchase)` returns
   `PurchaseOutcome` = `Completed` | `Rejected(List<Shortage>)`. Rejected is all-or-nothing (nothing
   is deducted) and answered with `409 Conflict`, not `400`: the request was fine, the stock isn't
   there. `InventoryService.deductAll` locks each product row (`SELECT ... FOR UPDATE`) in
@@ -366,8 +359,14 @@ its own sealed type — not as a `ConstraintViolation`:
   either: like at the shelf, the customer gets `min(wanted, what is there)` - a business outcome
   (`PickResult.Reserved` with what was reserved), not a violation. The checkout at the till sells
   what the cart holds, so it cannot fail on stock (`CheckoutResult`).
+- **Online shop** (`/shop/cart/pick`) → the same carts. The field is text, so `ShopReceiver` uses
+  `Pick.parse(cartId, productName, String)` (the same `@Pattern` text overload as `PurchaseItem` and
+  the `XxxOrder`s); a blank field is cart semantics ("not in the cart", 0), not validation. An
+  invalid one (`"wanted: must be a number"`) is audit-logged `"ShopReceiver: INVALID"` and answered
+  `400` without a swap - the browser flags the field already (`:invalid`). A capped pick is no error
+  either: the row shows the hint ("only 3 available"). `/shop/checkout` has no `400`/`409` any more.
 
-Both lock the stock row (`SELECT ... FOR UPDATE`), so two customers never both get the last item.
+All of them lock the stock row (`SELECT ... FOR UPDATE`), so two customers never both get the last item.
 
 Upper limits *are* validation, since they only depend on the input: `@Max(2000)` per order,
 `@Max(50)` per purchase item (and per product in a cart), `@Max(10_000)` per delivery.

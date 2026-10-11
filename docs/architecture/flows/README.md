@@ -90,14 +90,14 @@ PlantUML sequence diagrams for all primary flows in the supermarket inventory sy
 
 ## Purchase Flows
 
-### Shop Checkout
+### Shop Cart and Checkout
 **File**: `shop-checkout.puml`
-- **Trigger**: POST /shop/checkout
-- **Flow**: HTML Form → ShopReceiver → PurchaseHandler → InventoryService → PostgreSQL + AuditLogService → MongoDB
-- **Actions**: For each item in cart: deduct from inventory, log to audit
-- **Returns**: `{route: ShopPage, vm}` JSON (200 fresh page; 400/409 with errors), rendered into `#app`
+- **Trigger**: leaving a quantity field (POST /shop/cart/pick), typing (POST /shop/cart/touch), Purchase (POST /shop/checkout); the expiry timer (`CartExpiryReceiver`)
+- **Flow**: Browser → ShopReceiver → CartHandler → CartService → PostgreSQL; the checkout → PurchaseHandler.record → PostgreSQL (purchase); audit log → MongoDB
+- **Actions**: a pick reserves at most what is there (sets the cart's quantity) and triggers a re-fetch of the products; the checkout sells the cart (cannot fail on stock); a cart left alone longer than the reservation time expires, its stock goes back
+- **Returns**: pick/touch 204 (pick: `HX-Trigger: inventoryChanged`); checkout `{route: ShopPage, vm}` JSON (200, fresh page with a new cart cookie, or the expired note), rendered into `#app`
 - **Participants**: 1 (Customer)
-- **Databases**: PostgreSQL (inventory deduction), MongoDB (audit log)
+- **Databases**: PostgreSQL (`cart`, `cart_line`, stock, `purchase`), MongoDB (audit log)
 
 ### API Purchase
 **File**: `api-purchase.puml`

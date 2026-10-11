@@ -262,27 +262,46 @@ AdminReceiver.orderNonFood()
 ### ShopReceiver (/shop) - HTML Forms → PostgreSQL/MongoDB
 
 #### GET /shop - Shop Catalog
+The cart lives on the server; the browser keeps only its id, in the `shop-cart` cookie (HttpOnly, path `/shop`), handed
+out by the shell - so the first picks (e.g. several at once from Randomize) all go into one cart.
 ```
-ShopReceiver.shell()  → static shell (shells/shop.html), whose #app loads GET /shop/page
-ShopReceiver.page()   → UiResponse(ShopPage, {products, errors})
+ShopReceiver.shell(cookie)  → static shell (shells/shop.html), whose #app loads GET /shop/page; Set-Cookie shop-cart if none
+ShopReceiver.page(cookie)   → UiResponse(ShopPage, {shop: {products, expired}})
+├─ CartHandler.cart(ONLINE, cartId)   (status and lines of the customer's cart, if any)
+│  └─ CartRepositorySPI.find() → CartService (outbound-postgres) → PostgreSQL (cart, cart_line)
 └─ ProductsHandler.listAll(ONLINE)   (the shop sells the online FC's stock)
    └─ InventoryRepositorySPI.findAll(ONLINE)
       └─ InventoryService (outbound-postgres)
          └─ PostgreSQL
-   └─ Filter in-stock products (availableAmount > 0), sorted by name
+   └─ per product: available = left + what this cart holds, quantity = what it holds, hint if it got less than
+      wanted; listed if available > 0 or in the cart; sorted by name. expired: the cart is EXPIRED
 ```
 
 #### GET /shop/inventory-fragment - Inventory Fragment
-Fetched by `/shop` on every `inventoryChanged` event from `GET /inventory/events`; the browser morphs the rendered
-products section (`hx-swap="innerMorph"`) into `#shop-products`, so new products appear, sold-out ones
-disappear, and typed quantities survive.
+Fetched by `/shop` on every `inventoryChanged` event - from `GET /inventory/events`, and the one each pick's response
+triggers; the browser morphs the rendered products section (`hx-swap="innerMorph"`) into `#shop-products`, so new
+products appear, sold-out ones disappear. Every quantity input carries an explicit `value` (the cart's quantity, `""`
+if none): the morph sets it unless the input has the focus, so a field being typed in keeps its input, and an expired
+cart's fields are emptied.
 ```
-ShopReceiver.inventoryFragment()   → UiResponse(ShopProducts, {products})
-└─ ProductsHandler.listAll(ONLINE)
-   └─ InventoryRepositorySPI.findAll(ONLINE)
-      └─ InventoryService (outbound-postgres)
-         └─ PostgreSQL
-   └─ Filter in-stock products (availableAmount > 0), sorted by name
+ShopReceiver.inventoryFragment(cookie)   → UiResponse(ShopProducts, {products, expired})   (as GET /shop/page)
+```
+
+#### POST /shop/cart/pick - Leaving a Quantity Field (reserves)
+```
+ShopReceiver.pick(cookie, productName, quantity)   (hx-sync #shop-cart: queue all - before a checkout clicked meanwhile)
+├─ AuditLogHandler.log("PICK_RECEIVED")
+├─ blank → 0; Pick.parse(cartId, productName, text) invalid → AuditLogHandler.log("INVALID") → 400, nothing reserved
+├─ CartHandler.pick(ONLINE, pick)   (as for a store, see Kafka: cashpoint-cart-events: capped at what is there,
+│                                    demand recorded, StockChanged if the reservation changed)
+├─ PickResult.CartClosed (checked out, or expired while typing) → CartHandler.pick() into a new cart id
+└─ 204, HX-Trigger: inventoryChanged (→ GET /shop/inventory-fragment, after this pick's commit), Set-Cookie if a new cart
+```
+
+#### POST /shop/cart/touch - Typing (keeps the cart alive)
+```
+ShopReceiver.touch(cookie)   (hx-trigger "input throttle:60s" on the products table)
+└─ CartHandler.touch(ONLINE, cartId) → CartRepositorySPI.touch() → an open cart marked active now → 204
 ```
 
 #### GET /inventory/events - Inventory Change Stream (SSE)
@@ -297,9 +316,10 @@ InventoryEventsReceiver.events()   → text/event-stream, never ends
 ├─ InventoryEventBroadcaster.events()   (inbound-http-html, JDK Flow.Publisher fed by @ObservesAsync InventoryEvent)
 │  └─ event: inventoryChanged per InventoryEvent, fired by core via AsyncEvents (fireAsync, on a virtual thread) after a committed change:
 │     ├─ DeliveredToDc          ← InventoryHandler.update*Amount()   (every Kafka delivery)
-│     ├─ StockChanged           ← PurchaseHandler.checkout()         (completed shop/JSON API checkout)
-│     │                         ← CartHandler.pick()                 (a pick into a store's cart that changed the reservation)
-│     ├─ CartCheckedOut         ← CartHandler.checkout()             (a store's cart paid at a till)
+│     ├─ StockChanged           ← PurchaseHandler.checkout()         (completed JSON API checkout)
+│     │                         ← CartHandler.pick()                 (a pick into a cart that changed the reservation)
+│     │                         ← CartHandler.expireInactiveSince()  (an online cart expired, its stock back)
+│     ├─ CartCheckedOut         ← CartHandler.checkout()             (a cart paid at a till or in the shop)
 │     ├─ ReplenishmentChanged   ← ReplenishmentHandler               (every request, fulfil, reject, automatic request; fulfilPending per location served; shipment arrival)
 │     ├─ LevelsRecalculated     ← ReorderPolicyHandler.closePeriod() (end of every demand period)
 │     └─ InventoryReset         ← ResetHandler.reset()               (POST /admin/reset)
@@ -310,24 +330,16 @@ InventoryEventsReceiver.events()   → text/event-stream, never ends
 ```
 
 #### POST /shop/checkout - Customer Purchase
+Sells the cart: it cannot fail on stock, the picks reserved it.
 ```
-ShopReceiver.checkout(productNames[], quantities[])
-├─ AuditLogHandler.log("PURCHASE_RECEIVED")
-└─ PurchaseHandler.checkout(purchase)
-   ├─ AuditLogSPI.log("PURCHASE_PROCESSING")
-   │  └─ AuditLogService (outbound-mongodb)
-   │     └─ MongoDB
-   ├─ InventoryRepositorySPI.deductAll(ONLINE, quantities)  (one transaction, all-or-nothing)
-   │  └─ InventoryService (outbound-postgres)
-   │     └─ PostgreSQL (SELECT ... FOR UPDATE per product, sorted by name)
-   ├─ InventoryRepositorySPI.recordDemand(ONLINE, quantities)   (own transaction: a rejected checkout is demand, too)
-   ├─ PurchaseRepositorySPI.append(ONLINE, purchase, now, keepSince)   (if completed: products, units; rows older than 30 min dropped)
-   │  └─ PurchaseService (outbound-postgres) → PostgreSQL (purchase)
-   ├─ AsyncEvents.fire(StockChanged)   (if completed; see Automatic Replenishment below)
-   └─ Completed: AuditLogSPI.log("INVENTORY_DEDUCTED") → 200 UiResponse(ShopPage), fresh page
-      Rejected:  AuditLogSPI.log("PURCHASE_REJECTED") → 409 UiResponse(ShopPage) with shortage messages, nothing deducted
-         └─ AuditLogService (outbound-mongodb)
-            └─ MongoDB
+ShopReceiver.checkout(cookie)   (hx-sync #shop-cart: queue all - after a pending pick)
+├─ AuditLogHandler.log("CHECKOUT_RECEIVED")
+└─ CartHandler.checkout(ONLINE, cartId)   (as for a store, see Kafka: cashpoint-cart-events)
+   ├─ CartRepositorySPI.checkout() → CartService → PostgreSQL (cart CHECKED_OUT, lines dropped)
+   ├─ PurchaseHandler.record(ONLINE, purchase of the reserved lines) → PurchaseService → PostgreSQL (purchase)
+   └─ AsyncEvents.fire(CartCheckedOut(ONLINE))
+→ 200 UiResponse(ShopPage), fresh page, Set-Cookie: a new cart id
+  CheckoutResult.Expired → 200 UiResponse(ShopPage) with the "reservation expired" note, nothing sold
 ```
 
 ### LocationReceiver (/locations) - Stores / Online FC Page → PostgreSQL
@@ -530,7 +542,19 @@ DcSeedReceiver.onStart (StartupEvent → Vert.x timer, 5 s, virtual thread) / on
         FC pull from the DC at the next period close (cold start)
 ```
 
-#### Event: StockChanged (after an online checkout or a pick into a store's cart)
+#### Timer: online cart expiry (`cart.online.expiry-check`, 30 s)
+```
+CartExpiryReceiver.expire()   (@Scheduled, SKIP if still running; off in %test)
+└─ CartHandler.expireInactiveSince(now - cart.online.reservation-time (15 min))   (only the online FC: store carts don't expire)
+   ├─ CartRepositorySPI.expireInactiveSince(ONLINE, cutoff)
+   │  └─ CartService (outbound-postgres) → PostgreSQL: per open cart last active before the cutoff, one transaction:
+   │     cart FOR UPDATE SKIP LOCKED (a pick right now is skipped), its reserved quantities back into stock (rows
+   │     FOR UPDATE, by product name), cart EXPIRED, lines dropped
+   ├─ AsyncEvents.fire(StockChanged(ONLINE, products))   per expired cart with anything reserved → the shop pages re-fetch
+   └─ AuditLogSPI.log("RESERVATION_EXPIRED")
+```
+
+#### Event: StockChanged (after a JSON API checkout, a pick into a cart, or an expired cart)
 ```
 AutoReplenishmentReceiver.onStockChanged (@ObservesAsync)
 └─ ReplenishmentHandler.replenishIfLow(location, productNames)

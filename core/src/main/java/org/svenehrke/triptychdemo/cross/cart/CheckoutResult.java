@@ -18,4 +18,7 @@ public sealed interface CheckoutResult {
 
 	/** Checked out before (e.g. a redelivered checkout): nothing is sold twice. */
 	record AlreadyCheckedOut() implements CheckoutResult {}
+
+	/** An online cart left alone too long: its reservations went back into stock, nothing to sell. */
+	record Expired() implements CheckoutResult {}
 }

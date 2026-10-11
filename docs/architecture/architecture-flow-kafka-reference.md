@@ -13,14 +13,17 @@ Technical reference for understanding the Kafka-based integration patterns and t
 ### PostgreSQL (outbound-postgres)
 - **InventoryService**: Manages stock per location (DC, 3 stores, online FC)
   - `addAmount(location, …)`: Not used by the deliveries any more (see SupplierOrderService); tests seed stock with it
-  - `deductAll(location, quantities)`: Called by PurchaseHandler for online checkouts (shop, JSON API, online FC) - one transaction, rows locked; nothing deducted on a shortage
+  - `deductAll(location, quantities)`: Called by PurchaseHandler for the JSON API's one-shot online checkout - one transaction, rows locked; nothing deducted on a shortage
   - `recordDemand(location, quantities)`: Called by PurchaseHandler after every online checkout and by CartHandler after a pick that raised the wanted quantity, own transaction (lost sales count too)
   - `closePeriod()`: Called by ReorderPolicyHandler at the end of each demand period - learns avg/min/max per row, the DC's included
   - `findAll(location)`, `findAllLocations()`: Called by product list endpoints and the admin matrix
   - Storage: `stock` table (StockTable)
-- **CartService**: The stores' carts (cart-reservations)
-  - `reserve(location, pick, now)`: Called by CartHandler for each pick - one transaction, the cart row locked first (created on its first pick), then the stock row; sets the cart line to `min(wanted, available + already reserved)` and takes the difference off `stock.availableAmount` (reserved = no longer available); a checked-out cart → `CartClosed`, nothing changes
-  - `checkout(location, cartId, now, keepSince)`: Called by CartHandler at the till - marks the cart `CHECKED_OUT` and returns its lines (no stock change: the picks reserved it); unknown / already checked out → nothing sold; checked-out carts older than 30 min are deleted
+- **CartService**: The carts of the stores and the online shop (cart-reservations)
+  - `reserve(location, pick, now)`: Called by CartHandler for each pick - one transaction, the cart row locked first (created on its first pick), then the stock row; sets the cart line to `min(wanted, available + already reserved)` and takes the difference off `stock.availableAmount` (reserved = no longer available); a closed (checked-out or expired) cart → `CartClosed`, nothing changes
+  - `checkout(location, cartId, now, keepSince)`: Called by CartHandler at the till - marks the cart `CHECKED_OUT` and returns its lines (no stock change: the picks reserved it); unknown / already checked out / expired → nothing sold; carts closed more than 30 min ago are deleted
+  - `touch(location, cartId, now)`: Called by CartHandler when the shop's customer types - an open cart marked active
+  - `expireInactiveSince(location, cutoff)`: Called by CartHandler from `CartExpiryReceiver` (online FC only) - per open cart last active before the cutoff, one transaction (`FOR UPDATE SKIP LOCKED`): reserved quantities back into stock, cart `EXPIRED`, lines dropped
+  - `find(location, cartId)`: the shop's view of a cart (status, lines)
   - `summary(location)`: units reserved per product and open carts, for `/locations`
   - Storage: `cart`, `cart_line` tables (CartTable, `V8__cart.sql`)
 - **ReplenishmentService**: Requests of the stores / online FC to the DC, and the transfers serving them
@@ -229,7 +232,9 @@ Every stub publishes its delivery after the supplier lead time (`supplier-stub.l
 | ShopReceiver | /shop/page | GET | Query | - | PostgreSQL (read) |
 | ShopReceiver | /shop/inventory-fragment | GET | Query | - | PostgreSQL (read) |
 | InventoryEventsReceiver | /inventory/events | GET | SSE stream (inventory changes, for /shop, /admin and /locations; `occupancyChanged-<storeId>` for /locations) | - | - |
-| ShopReceiver | /shop/checkout | POST | Command | - | PostgreSQL + MongoDB |
+| ShopReceiver | /shop/cart/pick | POST | Command (reserve) | - | PostgreSQL + MongoDB |
+| ShopReceiver | /shop/cart/touch | POST | Command (keep the cart alive) | - | PostgreSQL |
+| ShopReceiver | /shop/checkout | POST | Command (sell the cart) | - | PostgreSQL + MongoDB |
 | AuditLogReceiver | /audit-log | GET | Static page shell (polls every 2 s, no SSE) | - | - |
 | AuditLogReceiver | /audit-log/page | GET | Query (latest 300 entries) | - | MongoDB (read) |
 | LocationReceiver | /locations | GET | Static page shell | - | - |

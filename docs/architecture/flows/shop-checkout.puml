@@ -5,49 +5,57 @@ skinparam backgroundColor #ffffff
 
 actor "Customer" as user
 participant "ShopReceiver\n(HTTP)" as receiver
-participant "PurchaseHandler\n(Core)" as handler
-participant "AuditLogService\n(MongoDB)" as audit
-participant "InventoryService\n(PostgreSQL)" as inventory
-database "PostgreSQL\n(Inventory)" as db_inv
-database "MongoDB\n(Audit)" as db_audit
+participant "CartHandler\n(Core)" as handler
+participant "CartService\n(PostgreSQL)" as carts
+participant "PurchaseHandler\n(Core)" as purchases
+database "PostgreSQL\n(cart, cart_line, stock, purchase)" as db
 
-user -> receiver: POST /shop/checkout\n[{product1, qty}, {product2, qty}]
-receiver -> audit: log("PURCHASE_RECEIVED")
-audit -> db_audit: Insert audit entry
-audit --> receiver
-receiver -> handler: checkout(purchase)
-handler -> audit: log("PURCHASE_PROCESSING")
-audit -> db_audit: Insert audit entry
-audit --> handler
+== GET /shop: the shell hands out the cart id ==
+user -> receiver: GET /shop
+receiver --> user: shell + Set-Cookie shop-cart=<new id> (HttpOnly, path /shop)
 
-handler -> inventory: deductAll(ONLINE, quantities by product name, REJECT)
-note right of inventory
-  One transaction, all-or-nothing.
-  Rows locked (SELECT ... FOR UPDATE) in
-  product-name order: concurrent checkouts
-  wait for each other, never deadlock.
+== the customer leaves a quantity field ==
+user -> receiver: POST /shop/cart/pick {productName, quantity}\n(hx-sync #shop-cart: queue all)
+receiver -> receiver: blank → 0; Pick.parse(cartId, name, text)\ninvalid → 400, nothing reserved
+receiver -> handler: pick(ONLINE, pick)
+handler -> carts: reserve(ONLINE, pick, now)
+note right of carts
+  Cart row locked first (created on the first pick,
+  marked active), then the stock row:
+  reserved = min(wanted, available + already reserved),
+  the difference off stock.availableAmount.
 end note
-loop for each product (sorted by name)
-  inventory -> db_inv: SELECT ... FOR UPDATE
-  db_inv --> inventory: StockEntity
-  inventory -> inventory: enough stock? deduct : record Shortage
+carts -> db: lock cart, lock stock row, update both
+carts --> handler: Reserved | CartClosed (checked out / expired)
+opt CartClosed
+  receiver -> handler: pick(ONLINE, pick into a new cart id)
 end
-alt all in stock
-  inventory -> db_inv: COMMIT
-  inventory --> handler: StockDeduction(updated, no shortages)
-  handler -> audit: log("INVENTORY_DEDUCTED", summary)
-  audit -> db_audit: Insert audit entry
-  audit --> handler
-  handler --> receiver: Completed
-  receiver --> user: 200 JSON {route: ShopPage, vm} (fresh page)
-else any shortage (incl. unknown product)
-  inventory -> db_inv: ROLLBACK (nothing deducted)
-  inventory --> handler: StockDeduction(nothing updated, shortages)
-  handler -> audit: log("PURCHASE_REJECTED", shortages)
-  audit -> db_audit: Insert audit entry
-  audit --> handler
-  handler --> receiver: Rejected(shortages)
-  receiver --> user: 409 JSON {route: ShopPage, vm}\nwith shortage messages
+handler ->> handler: fireAsync(StockChanged) if the reservation changed;\nrecordDemand(raised wanted)
+receiver --> user: 204, HX-Trigger: inventoryChanged (+ Set-Cookie for a new cart)
+user -> receiver: GET /shop/inventory-fragment (cookie)
+receiver --> user: products with this cart's quantities and hints\n(morphed; the focused field keeps its input)
+
+== typing (at most once a minute) ==
+user -> receiver: POST /shop/cart/touch
+receiver -> handler: touch(ONLINE, cartId) → cart marked active
+receiver --> user: 204
+
+== Purchase ==
+user -> receiver: POST /shop/checkout (cookie; queued after a pending pick)
+receiver -> handler: checkout(ONLINE, cartId)
+handler -> carts: checkout(…) → lock cart, CHECKED_OUT, lines dropped
+alt CheckedOut
+  handler -> purchases: record(ONLINE, purchase of the reserved lines)
+  purchases -> db: INSERT purchase
+  handler ->> handler: fireAsync(CartCheckedOut)
+  receiver --> user: 200 {route: ShopPage} (fresh) + Set-Cookie: a new cart id
+else Expired
+  receiver --> user: 200 {route: ShopPage} with "Your reservation expired"
 end
+
+== the cart is left alone (CartExpiryReceiver, every cart.online.expiry-check) ==
+handler -> carts: expireInactiveSince(ONLINE, now - cart.online.reservation-time)
+carts -> db: per cart (own transaction, FOR UPDATE SKIP LOCKED):\nreserved back into stock, EXPIRED, lines dropped
+handler ->> handler: fireAsync(StockChanged) → the page re-fetches:\nempty fields + "Your reservation expired"
 
 @enduml

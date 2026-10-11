@@ -106,7 +106,10 @@ UI-only events (`ReplenishmentChanged`, `SupplierOrdersChanged`, `CartCheckedOut
   cart's quantity, and the cart row is the inbox for the checkout - a cart is checked out once, and a pick after its
   checkout is ignored (a checked-out cart is kept 30 min for that). Keyed by cart id, so a cart's picks and its
   checkout are on one partition and arrive in order, also across a rebalance; both lock the cart row first, so two
-  pods consuming different carts of the same store only meet at the stock row. And `store-occupancy`: its messages are snapshots, stored only if newer than the
+  pods consuming different carts of the same store only meet at the stock row. The online shop's carts are in
+  PostgreSQL too (the browser only holds the cart id, in a cookie), so a customer's requests may go to either pod.
+  The expiry timer (`CartExpiryReceiver`) runs on both pods; harmless, since each cart is expired in a transaction
+  of its own that locks it with `SKIP LOCKED` and re-checks that it is still open and inactive. And `store-occupancy`: its messages are snapshots, stored only if newer than the
   stored one (one upsert, `StoreOccupancyTable.upsertIfNewer`), so a redelivered report changes nothing.
   The automatic tills (`AutoTillsReceiver`, on `OccupancyChanged`) follow from that: the event fires only in the pod
   that consumed the store's report, so only one pod decides per store, as long as the event stays local (the SSE

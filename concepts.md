@@ -238,6 +238,12 @@ a cart is checked out once, so a redelivered checkout sells nothing twice. Store
 picked is bought. On `/locations` each location shows what its open carts hold - in a store mostly the carts
 of the customers queuing for a till, so the reserved stock piles up where the tills are the bottleneck.
 
+The online shop uses the same `CartHandler`: each quantity field reserves as the customer leaves it, and they
+see at once what they got ("only 3 available"). The cart lives on the server, the browser only keeps its id in a
+cookie. Unlike a store cart, an online cart is often abandoned, so it expires: left alone longer than the
+reservation time (`cart.online.reservation-time`, 15 min - no pick, no typing), `CartExpiryReceiver` puts its
+reservations back into stock, and the open page shows the fields empty again with a note.
+
 ## Store occupancy: a snapshot topic, and tills behind an outbound port
 
 The same checkout systems also report each store's occupancy (customers inside and the capacity, queuing
@@ -284,8 +290,9 @@ bypasses Kafka entirely and is what tests and tooling use to drive a purchase sy
 
 The `/shop` HTML page reaches the same port for a different reason: it is not a simulation at all,
 but the actual online-shopping channel — a customer who is not physically in the store, buying
-through a browser instead of a till. See the next section for how `PurchaseHandler` serves both of these
-callers without knowing which one it is, and how the physical cashpoint reaches it through `CartHandler`.
+through a browser instead of a till. Like the cashpoint it goes through `CartHandler` (see above), which hands
+a checked-out cart to `PurchaseHandler`; the next section shows how one port serves all these callers without
+knowing which one it is.
 
 ---
 
@@ -297,12 +304,12 @@ without any change to the core:
 | Adapter | Technology | Use case |
 |---|---|---|
 | `CashpointReceiver` | Kafka (`cashpoint-cart-events`) | Physical cashpoint: the store's checkout system reports each pick into a cart and the payment at the till |
-| `ShopReceiver` | HTML form (`POST /shop/checkout`) | Online shop: a customer submits a basket through the browser |
+| `ShopReceiver` | HTML (`POST /shop/cart/pick`, `POST /shop/checkout`) | Online shop: each quantity field reserves as the customer leaves it, Purchase sells the cart |
 | `ProductApiReceiver` | REST (`POST /api/products/purchase`) | Any script or external frontend submitting a purchase directly |
 
 All three adapters translate a different external event into a completed purchase recorded by the same
-`PurchaseHandler`: `checkout()` for the two online channels; the cashpoint goes through `CartHandler`, whose
-checkout hands the cart's reserved lines to `PurchaseHandler.record()`.
+`PurchaseHandler`: `checkout()` for the JSON API's one-shot purchase; the cashpoint and the shop go through
+`CartHandler`, whose checkout hands the cart's reserved lines to `PurchaseHandler.record()`.
 The core is unaware of how the purchase arrived. Adding a fourth channel — say a mobile push
 notification or a voice assistant — would mean adding one more adapter class with zero changes to
 `PurchaseHandler`.
@@ -356,10 +363,10 @@ same core ports:
 - **`/admin`** — supermarket staff: inventory view, supplier ordering forms
   grouped by technology in tabs. The audit log, backed by `AuditLogHandler`, has a page of
   its own (`/audit-log`, reloaded with a Refresh button).
-- **`/shop`** — customers: a cart-style purchase form over `PurchaseHandler`, plus
-  a dev-only "Randomize" button (pure client-side JavaScript, no server round
-  trip) that fills in random quantities so testers don't have to type values
-  by hand; submitting stays a user action.
+- **`/shop`** — customers: a cart over `CartHandler` - each quantity field reserves as
+  it is left, Purchase sells the cart - plus a dev-only "Randomize" button that fills
+  in random quantities (each reserved like a typed one) so testers don't have to
+  type values by hand; purchasing stays a user action.
 
 Both pages are thin receivers in `inbound-http-html`; neither contains business
 logic, they only translate form submissions into calls on core Handlers. They

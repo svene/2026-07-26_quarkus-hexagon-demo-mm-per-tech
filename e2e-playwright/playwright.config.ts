@@ -27,7 +27,9 @@ export default defineConfig({
       // Supplier deliveries follow the order right away, and DC shipments arrive right away, as the tests wait for them.
       + ' -Dsupplier-stub.lead-time=0s -Dcarrier-stub.transit-time=0s'
       // No simulated store customers: only the tests move stock.
-      + ' -Dcashpoint-stub.tick=off',
+      + ' -Dcashpoint-stub.tick=off'
+      // An online cart expires after a few seconds, so a test can watch it (shop.spec.ts).
+      + ' -Dcart.online.reservation-time=6s -Dcart.online.expiry-check=1s',
     url: 'http://localhost:8080/admin',
     // Build + dev server start.
     timeout: 240_000,

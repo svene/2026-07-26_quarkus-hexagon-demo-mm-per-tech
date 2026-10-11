@@ -13,43 +13,66 @@ import java.util.Optional;
 import java.util.stream.Collectors;
 
 /**
- * The SQL of the {@code cart} and {@code cart_line} tables. {@link #lockOrCreate} locks the cart row until the
- * transaction ends; its lines are only changed under that lock.
+ * The SQL of the {@code cart} and {@code cart_line} tables. {@link #lockOrCreate}, {@link #lock} and
+ * {@link #lockIfInactive} lock the cart row until the transaction ends; its lines are only changed under that lock.
+ * {@code updatedAt}: the cart's last activity while open, when it was closed after that.
  */
 @ApplicationScoped
 public class CartTable {
-
-    enum Status { OPEN, CHECKED_OUT }
 
     @Inject
     Db db;
 
     /** The cart's status, locked; an open cart is created if there is none yet. */
-    Status lockOrCreate(Replenished location, String cartId, Instant now) {
+    CartStatus lockOrCreate(Replenished location, String cartId, Instant now) {
         db.update("insert into cart (locationId, cartId, status, updatedAt) values (?, ?, ?, ?)"
-            + " on conflict (locationId, cartId) do nothing", location.id(), cartId, Status.OPEN, now);
+            + " on conflict (locationId, cartId) do nothing", location.id(), cartId, CartStatus.OPEN, now);
         return lock(location, cartId).orElseThrow();
     }
 
     /** The cart's status, locked; empty if there is no such cart. */
-    Optional<Status> lock(Replenished location, String cartId) {
+    Optional<CartStatus> lock(Replenished location, String cartId) {
         return db.queryOne("select status from cart where locationId = ? and cartId = ? for update",
-            rs -> Status.valueOf(rs.getString("status")), location.id(), cartId);
+            CartTable::mapStatus, location.id(), cartId);
     }
 
-    void touch(Replenished location, String cartId, Instant now) {
-        db.update("update cart set updatedAt = ? where locationId = ? and cartId = ?", now, location.id(), cartId);
+    /** Without a lock. */
+    Optional<CartStatus> status(Replenished location, String cartId) {
+        return db.queryOne("select status from cart where locationId = ? and cartId = ?",
+            CartTable::mapStatus, location.id(), cartId);
     }
 
-    /** Marks the cart checked out and drops its lines. */
-    void close(Replenished location, String cartId, Instant now) {
+    /** Only an open cart; false if there is none. */
+    boolean touch(Replenished location, String cartId, Instant now) {
+        return db.update("update cart set updatedAt = ? where locationId = ? and cartId = ? and status = ?",
+            now, location.id(), cartId, CartStatus.OPEN) > 0;
+    }
+
+    /** The open carts last active before {@code cutoff}, without a lock. */
+    List<String> inactiveSince(Replenished location, Instant cutoff) {
+        return db.query("select cartId from cart where locationId = ? and status = ? and updatedAt < ? order by updatedAt",
+            rs -> rs.getString("cartId"), location.id(), CartStatus.OPEN, cutoff);
+    }
+
+    /**
+     * Locks the cart if it is still open and inactive; false if not - or if another transaction holds it (a pick
+     * right now), which is not waited for.
+     */
+    boolean lockIfInactive(Replenished location, String cartId, Instant cutoff) {
+        return db.queryOne("select cartId from cart where locationId = ? and cartId = ? and status = ? and updatedAt < ?"
+                + " for update skip locked", rs -> rs.getString("cartId"), location.id(), cartId, CartStatus.OPEN, cutoff)
+            .isPresent();
+    }
+
+    /** Closes the cart with {@code status} (checked out or expired) and drops its lines. */
+    void close(Replenished location, String cartId, CartStatus status, Instant now) {
         db.update("delete from cart_line where locationId = ? and cartId = ?", location.id(), cartId);
         db.update("update cart set status = ?, updatedAt = ? where locationId = ? and cartId = ?",
-            Status.CHECKED_OUT, now, location.id(), cartId);
+            status, now, location.id(), cartId);
     }
 
-    void deleteCheckedOutBefore(Instant before) {
-        db.update("delete from cart where status = ? and updatedAt < ?", Status.CHECKED_OUT, before);
+    void deleteClosedBefore(Instant before) {
+        db.update("delete from cart where status <> ? and updatedAt < ?", CartStatus.OPEN, before);
     }
 
     /** 0/0 if the cart has no line for the product. */
@@ -84,11 +107,15 @@ public class CartTable {
     }
 
     int openCarts(Replenished location) {
-        return db.queryInt("select count(*) from cart where locationId = ? and status = ?", location.id(), Status.OPEN);
+        return db.queryInt("select count(*) from cart where locationId = ? and status = ?", location.id(), CartStatus.OPEN);
     }
 
     public void deleteAll() {
         db.update("delete from cart");
+    }
+
+    private static CartStatus mapStatus(ResultSet rs) throws SQLException {
+        return CartStatus.valueOf(rs.getString("status"));
     }
 
     private static CartLine mapLine(ResultSet rs) throws SQLException {

@@ -1,5 +1,3 @@
 package org.svenehrke.triptychdemo.cross;
 
-import java.util.List;
-
-public record ShopPageVM(List<ProductRowVM> products, List<String> errors) {}
+public record ShopPageVM(ShopProductsVM shop) {}

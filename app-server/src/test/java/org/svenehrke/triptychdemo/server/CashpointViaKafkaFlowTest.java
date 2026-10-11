@@ -12,6 +12,7 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -165,6 +166,18 @@ class CashpointViaKafkaFlowTest {
         assertThat(fragment("bern").getList("vm.purchases.units")).containsExactly(3);
         assertThat(available("bern", "Orange")).isEqualTo(7);
         assertThat(fragment("bern").getInt("vm.openCarts")).isZero();
+    }
+
+    @Test
+    void a_store_cart_never_expires_what_is_picked_is_bought() {
+        inventory.addAmount(Locations.BERN, "Orange", ProductType.FRUIT, 10);
+        cashpoint.pick("bern", "c1", "Orange", 3);
+        await().atMost(10, SECONDS).until(() -> !auditHelper.findEventDetails("CartHandler: ITEM_RESERVED").isEmpty());
+
+        assertThat(cartHandler.expireInactiveSince(Instant.now().plusSeconds(60))).isEmpty();
+
+        assertThat(available("bern", "Orange")).isEqualTo(7);
+        assertThat(fragment("bern").getInt("vm.openCarts")).isEqualTo(1);
     }
 
     @Test

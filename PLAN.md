@@ -1382,7 +1382,7 @@ Spike code is the real code for steps 1-3 (kept, not yet staged); the two throwa
 
 Out of scope: a schema-evolution demo (v2 with a defaulted field, a rejected incompatible change) - possible follow-up.
 
-## cart-reservations: Stock is reserved as it goes into the cart (store phase DONE 2026-10-11, online phase open)
+## cart-reservations: Stock is reserved as it goes into the cart (DONE 2026-10-11)
 
 Added 2026-10-11 at the user's request, after an elaboration. Today a shortage is found only at checkout: online the
 whole purchase is rejected (409, `OnShortage.REJECT`); in a store the sale is recorded anyway, stock capped at 0 and
@@ -1516,6 +1516,30 @@ Steps 1, 3, 4, 5, the store parts of 7-9. Deviations and details:
   units, set-not-add + demand, redelivered checkout / late pick, multi-product cart, unknown product / cart, invalid
   pick, non-store), `KafkaMalformedMessageTest` (cart events), `AutoReplenishmentFlowTest` sells via carts,
   `AdminReceiverTest` (reset deletes carts).
+- Not yet watched in the dev app.
+
+### Online phase (APPROVED 2026-10-11, implemented, staged)
+
+Steps 2, 6 and the online parts of 7-9, with the deviations approved before the code:
+- **No `expiresAt` column (no V9):** a cart's `updatedAt` is its last activity (every pick, every touch); the timer
+  `CartExpiryReceiver` (inbound-event, `cart.online.expiry-check=30s`, off in `%test`) expires the online carts last
+  active more than `cart.online.reservation-time=15m` ago - adapter configuration like `inventory.demand-period`;
+  core decides what expiring means (`CartHandler.expireInactiveSince`, online FC only): per cart one transaction,
+  `FOR UPDATE SKIP LOCKED`, stock back, status `EXPIRED` (kept 30 min like `CHECKED_OUT`, for the note).
+- **No `<form>` in the shop:** htmx 4 posts the whole enclosing form with every non-GET request of an input in it.
+  Each field: `hx-post="/shop/cart/pick"` on `change`, the product in `hx-vals`, `hx-swap="none"`; the response
+  (204) triggers `inventoryChanged`, so `#shop-products` re-fetches after the pick's commit (its own
+  `hx-sync="this:replace"` drops an older re-fetch still in flight - no stale values). Picks and Purchase share the
+  queue `#shop-cart` (`queue all`): a pick sent as the field loses focus to the Purchase button runs first.
+- The cookie `shop-cart` (HttpOnly, SameSite=Lax, path `/shop`) is handed out by the shell `GET /shop`, so
+  Randomize's simultaneous picks share one cart; a pick into a closed cart (checked out, expired) opens a new one.
+- A product stays listed while it is in my cart, even if nothing is left in stock; *Available* and `max` = left +
+  what my cart holds. Hint per row: "only N available" / "not available any more".
+- `ShopCart`, `ShopCartTest`, the shop's 400/409 gone; `Pick.parse(cartId, productName, String)` (text overload).
+- Tests: `ShopReceiverTest` rewritten (10), `PickTest` +3, `CashpointViaKafkaFlowTest` +1 (a store cart never
+  expires); e2e +2 (leaving a field reserves, also on `/locations`; a cart left alone expires and its fields are
+  emptied - e2e server `cart.online.reservation-time=6s`, `expiry-check=1s`), the "another customer" test now uses
+  its own browser context (shared context = shared cart cookie) and ends with the capped pick. e2e 31/31.
 - Not yet watched in the dev app.
 
 ## Open questions

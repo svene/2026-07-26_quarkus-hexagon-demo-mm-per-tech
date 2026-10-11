@@ -44,27 +44,22 @@ class InventoryEventsReceiverTest {
         });
     }
 
-    /** Proves the stream is pushed, not buffered: the second event only exists after the checkout. */
+    /** Proves the stream is pushed, not buffered: the second event only exists after the pick into a cart. */
     @Test
-    void events_stream_sends_inventory_changed_on_connect_and_after_a_purchase() throws Exception {
+    void events_stream_sends_inventory_changed_on_connect_and_after_a_pick() throws Exception {
         inventory.addAmount(Locations.ONLINE, "Apple", ProductType.FRUIT, 10);
-        BlockingQueue<String> lines = new LinkedBlockingQueue<>();
-        try (var client = HttpClient.newHttpClient()) {
-            var request = HttpRequest.newBuilder(eventsUri).header("Accept", "text/event-stream").build();
-            var response = client.sendAsync(request, HttpResponse.BodyHandlers.ofLines())
-                .thenApply(r -> { r.body().forEach(lines::add); return r; });
-
-            assertThat(nextEvent(lines)).isEqualTo("inventoryChanged"); // on connect
+        try (var events = EventStream.open(eventsUri)) {
+            assertThat(events.next()).isEqualTo("inventoryChanged"); // on connect
 
             given()
+                .cookie("shop-cart", "c1")
                 .contentType("application/x-www-form-urlencoded")
                 .formParam("productName", "Apple")
                 .formParam("quantity", "1")
-                .post("/shop/checkout")
-                .then().statusCode(200);
+                .post("/shop/cart/pick")
+                .then().statusCode(204);
 
-            assertThat(nextEvent(lines)).isEqualTo("inventoryChanged");
-            response.cancel(true);
+            assertThat(events.next()).isEqualTo("inventoryChanged");
         }
     }
 
@@ -72,13 +67,8 @@ class InventoryEventsReceiverTest {
     @Test
     void events_stream_sends_inventory_changed_after_a_replenishment_request() throws Exception {
         inventory.addAmount(Locations.DC, "Apple", ProductType.FRUIT, 0);
-        BlockingQueue<String> lines = new LinkedBlockingQueue<>();
-        try (var client = HttpClient.newHttpClient()) {
-            var request = HttpRequest.newBuilder(eventsUri).header("Accept", "text/event-stream").build();
-            var response = client.sendAsync(request, HttpResponse.BodyHandlers.ofLines())
-                .thenApply(r -> { r.body().forEach(lines::add); return r; });
-
-            assertThat(nextEvent(lines)).isEqualTo("inventoryChanged"); // on connect
+        try (var events = EventStream.open(eventsUri)) {
+            assertThat(events.next()).isEqualTo("inventoryChanged"); // on connect
 
             given()
                 .contentType("application/x-www-form-urlencoded")
@@ -87,34 +77,48 @@ class InventoryEventsReceiverTest {
                 .post("/locations/bern/requests")
                 .then().statusCode(200);
 
-            assertThat(nextEvent(lines)).isEqualTo("inventoryChanged");
-            response.cancel(true);
+            assertThat(events.next()).isEqualTo("inventoryChanged");
         }
     }
 
     /** A newer occupancy report becomes an event named after its store: only that store's line re-fetches. */
     @Test
     void events_stream_sends_occupancy_changed_per_store() throws Exception {
-        BlockingQueue<String> lines = new LinkedBlockingQueue<>();
-        try (var client = HttpClient.newHttpClient()) {
-            var request = HttpRequest.newBuilder(eventsUri).header("Accept", "text/event-stream").build();
-            var response = client.sendAsync(request, HttpResponse.BodyHandlers.ofLines())
-                .thenApply(r -> { r.body().forEach(lines::add); return r; });
-
-            assertThat(nextEvent(lines)).isEqualTo("inventoryChanged"); // on connect
+        try (var events = EventStream.open(eventsUri)) {
+            assertThat(events.next()).isEqualTo("inventoryChanged"); // on connect
 
             occupancyHandler.record(new StoreOccupancy(Locations.ZURICH, Instant.now(), 12, 16, 3, 4, 4, 0, 0));
 
-            assertThat(nextEvent(lines)).isEqualTo("occupancyChanged-zurich");
-            response.cancel(true);
+            assertThat(events.next()).isEqualTo("occupancyChanged-zurich");
         }
     }
 
-    private static String nextEvent(BlockingQueue<String> lines) throws InterruptedException {
-        while (true) {
-            var line = lines.poll(5, SECONDS);
-            assertThat(line).as("SSE line within 5 s").isNotNull();
-            if (line.startsWith("event:")) return line.substring("event:".length()).trim();
+    /**
+     * The SSE stream never ends by itself, so {@link #close()} aborts it: {@code shutdownNow()} rather than the
+     * client's {@code close()}, which would wait for the exchange to complete - forever, e.g. after a failed assertion.
+     */
+    private record EventStream(HttpClient client, BlockingQueue<String> lines) implements AutoCloseable {
+
+        static EventStream open(URI uri) {
+            var stream = new EventStream(HttpClient.newHttpClient(), new LinkedBlockingQueue<>());
+            var request = HttpRequest.newBuilder(uri).header("Accept", "text/event-stream").build();
+            stream.client.sendAsync(request, HttpResponse.BodyHandlers.ofLines())
+                .thenAccept(r -> r.body().forEach(stream.lines::add));
+            return stream;
+        }
+
+        /** The next event's name; fails if none comes within 5 s. */
+        String next() throws InterruptedException {
+            while (true) {
+                var line = lines.poll(5, SECONDS);
+                assertThat(line).as("SSE line within 5 s").isNotNull();
+                if (line.startsWith("event:")) return line.substring("event:".length()).trim();
+            }
+        }
+
+        @Override
+        public void close() {
+            client.shutdownNow();
         }
     }
 }

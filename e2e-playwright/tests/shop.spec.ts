@@ -63,7 +63,7 @@ test('theme toggle switches dark/light and remembers the choice across reloads',
 test('purchasing a product deducts its inventory', async ({ page }) => {
   await stockFruit(page.request, purchase, 10);
 
-  // Now buy 3 units through the shop's cart-style form.
+  // Now buy 3 units: Purchase takes the focus off the field, so its pick runs first (queued), then the checkout.
   await page.goto('/shop');
   await waitForProductRow(page, purchase);
   const row = page.getByRole('row').filter({ hasText: purchase });
@@ -92,7 +92,7 @@ test('an open shop page picks up a newly stocked product without a reload and ke
   await expect(qty).toHaveValue('4');
 });
 
-test('the cart flags quantities above stock, disables Purchase, and reacts when stock drops under the customer', async ({ page, context }) => {
+test('the cart flags quantities above stock, disables Purchase, and a pick gets only what another customer left', async ({ page, browser }) => {
   const name = `Kiwi-${RUN_ID}`;
   await stockFruit(page.request, name, 5);
 
@@ -115,8 +115,10 @@ test('the cart flags quantities above stock, disables Purchase, and reacts when 
   await expect(purchaseBtn).toBeEnabled();
   await expect(summary).toHaveText('1 products, 4 items');
 
-  // Another customer buys 3 of the 5; the SSE-triggered morph lowers max to 2 without a reload.
-  const other = await context.newPage();
+  // Another customer (a cart of their own: another browser context, another cookie) buys 3 of the 5 while the first
+  // one is still typing; the SSE-triggered morph lowers max to 2 without a reload, the typed 4 stays.
+  const otherContext = await browser.newContext();
+  const other = await otherContext.newPage();
   await other.goto('/shop');
   await waitForProductRow(other, name);
   await other.getByRole('row').filter({ hasText: name }).locator('input[name="quantity"]').fill('3');
@@ -126,4 +128,51 @@ test('the cart flags quantities above stock, disables Purchase, and reacts when 
   await expect(qty).toHaveValue('4');
   await expect(qty).toHaveClass(/is-danger/);
   await expect(purchaseBtn).toBeDisabled();
+
+  // Leaving the field reserves what is left: 2, and the row says why.
+  await qty.press('Tab');
+  await expect(qty).toHaveValue('2', { timeout: 15_000 });
+  const row = page.getByRole('row').filter({ hasText: name });
+  await expect(row.locator('.cart-hint')).toHaveText('only 2 available');
+  await expect(purchaseBtn).toBeEnabled();
+  await otherContext.close();
+});
+
+test('leaving a field reserves the quantity: it is no longer available, and in the open carts on /locations', async ({ page, browser }) => {
+  const name = `Fig-${RUN_ID}`;
+  await stockFruit(page.request, name, 10);
+  await page.goto('/shop');
+  await waitForProductRow(page, name);
+
+  const qty = page.getByRole('row').filter({ hasText: name }).locator('input[name="quantity"]');
+  await qty.fill('3');
+  await qty.press('Tab');
+
+  // another customer sees 7; the reserving customer still 10 (what they can get: left plus their cart)
+  const other = await (await browser.newContext()).newPage();
+  await other.goto('/shop');
+  await expect(other.getByRole('row').filter({ hasText: name }).getByRole('cell').nth(2)).toHaveText('7', { timeout: 15_000 });
+  await expect(page.getByRole('row').filter({ hasText: name }).getByRole('cell').nth(2)).toHaveText('10');
+  await expect(qty).toHaveValue('3');
+
+  await other.goto('/locations');
+  await expect(other.locator('#location-online .cart-units')).not.toHaveText('0', { timeout: 15_000 });
+  await expect(other.locator(`#location-online #row-online-${name}-FRUIT .in-carts`)).toHaveText('3');
+});
+
+test('a cart left alone expires: the reservation goes back, the fields are empty again, the page says so', async ({ page }) => {
+  // the e2e server's reservation time is a few seconds (playwright.config.ts)
+  const name = `Date-${RUN_ID}`;
+  await stockFruit(page.request, name, 10);
+  await page.goto('/shop');
+  await waitForProductRow(page, name);
+
+  const qty = page.getByRole('row').filter({ hasText: name }).locator('input[name="quantity"]');
+  await qty.fill('2');
+  await qty.press('Tab');
+  await page.locator('h1').click(); // nobody types any more
+
+  await expect(page.locator('#cart-expired')).toBeVisible({ timeout: 20_000 });
+  await expect(qty).toHaveValue('');
+  await expect(page.getByRole('row').filter({ hasText: name }).getByRole('cell').nth(2)).toHaveText('10');
 });
