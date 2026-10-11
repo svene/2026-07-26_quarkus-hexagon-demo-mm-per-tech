@@ -170,15 +170,15 @@ const NoProducts = html`<p class="has-text-grey"><em>No products in inventory ye
 // Narrow enough that two-word names like "Store Basel" wrap.
 const LocationHeader = (l: LocationVM): HtmlResult => html`<th class="has-text-right" data-location="${l.id}" style="max-width:5em">${l.name}</th>`;
 
-// The cells to act on, each below its learned reorder point - its title shows the levels and what is in transit to
-// it: the DC is red (it orders from the supplier automatically), a store / the online FC orange (it requests from the
-// DC automatically). (A location without a row for the product has no levels yet: there, only 0 counts as low.)
-const AmountCell = (amount: number, inTransit: number, levels: LevelsVM | null, i: number): HtmlResult => {
+// The cells to act on, each red below its learned reorder point (the DC then orders from the supplier automatically,
+// a store / the online FC requests from the DC) - the same red as the Available column on /locations; its title
+// shows the levels and what is in transit to it. (A location without a row for the product has no levels yet:
+// there, only 0 counts as low.)
+const AmountCell = (amount: number, inTransit: number, levels: LevelsVM | null): HtmlResult => {
 	const low = levels ? amount < levels.min : amount === 0;
-	const lowClass = i === 0 ? 'has-text-danger has-text-weight-bold' : 'has-text-warning-dark has-text-weight-bold';
 	const title = [levels ? `min ${levels.min} / max ${levels.max}` : '', inTransit > 0 ? `in transit ${inTransit}` : '']
 		.filter(t => t).join(', ');
-	return html`<td class="has-text-right ${low ? lowClass : ''}" title="${title}">${amount}</td>`;
+	return html`<td class="has-text-right ${low ? 'has-text-danger has-text-weight-bold' : ''}" title="${title}">${amount}</td>`;
 };
 
 // Name+type is the product key.
@@ -186,7 +186,7 @@ const InventoryRow = (p: StockRowVM): HtmlResult => html`
 	<tr id="row-${p.name}-${p.type}">
 		<td>${p.name}</td>
 		<td>${p.type}</td>
-		${p.amounts.map((amount, i) => AmountCell(amount, p.inTransit[i], p.levels[i], i))}
+		${p.amounts.map((amount, i) => AmountCell(amount, p.inTransit[i], p.levels[i]))}
 	</tr>
 `;
 
@@ -195,7 +195,7 @@ const DcInventoryRow = (p: StockRowVM): HtmlResult => html`
 	<tr id="dc-row-${p.name}-${p.type}">
 		<td>${p.name}</td>
 		<td>${p.type}</td>
-		${AmountCell(p.amounts[0], p.inTransit[0], p.levels[0], 0)}
+		${AmountCell(p.amounts[0], p.inTransit[0], p.levels[0])}
 		<td>
 			<form hx-post="${RESTOCK_ACTIONS[p.type]}" hx-target="next .restock-error" hx-swap="innerHTML" class="restock-form">
 				<input type="hidden" name="productName" value="${p.name}">
