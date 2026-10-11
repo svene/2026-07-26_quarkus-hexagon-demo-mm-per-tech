@@ -1,0 +1,10 @@
+{
+  "type": "record",
+  "name": "DeliveryNotification",
+  "namespace": "com.acmebakery.delivery",
+  "doc": "Delivery notification of the bakery supplier. Owned by the supplier; consumers copy it (see inbound-kafka/pom.xml).",
+  "fields": [
+    {"name": "productName", "type": "string"},
+    {"name": "quantity", "type": "int"}
+  ]
+}

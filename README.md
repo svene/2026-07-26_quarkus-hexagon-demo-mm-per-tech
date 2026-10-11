@@ -23,8 +23,9 @@ together.
 mvn -pl app-server quarkus:dev
 ```
 
-Quarkus Dev Services starts real containers for PostgreSQL, MongoDB, and Kafka
-(Redpanda) automatically. No docker-compose, no manual connection strings.
+Quarkus Dev Services starts real containers for PostgreSQL, MongoDB, Kafka
+(Redpanda) and an Apicurio schema registry (for the one Avro channel,
+`bakery-deliveries`) automatically. No docker-compose, no manual connection strings.
 
 Open **http://localhost:8080/admin** in your browser.
 
@@ -185,7 +186,7 @@ stubs.
 | `core` | Domain + application (use cases + ports) | plain Java + CDI |
 | `inbound-http-html` | Inbound adapter | JAX-RS + hono/html templates rendered in the browser (esbuild via frontend-maven-plugin) |
 | `inbound-http-jsonapi` | Inbound adapter | JAX-RS (JSON) |
-| `inbound-kafka` | Inbound adapter | SmallRye Reactive Messaging |
+| `inbound-kafka` | Inbound adapter | SmallRye Reactive Messaging (JSON; Avro + Apicurio Registry for `bakery-deliveries`) |
 | `inbound-event` | Inbound adapter | CDI async events (`@ObservesAsync`) |
 | `outbound-postgres` | Outbound adapter | Plain SQL over JDBC (Agroal), Flyway |
 | `outbound-mongodb` | Outbound adapter | MongoDB / Panache |
@@ -193,7 +194,7 @@ stubs.
 | `outbound-webservice` | Outbound adapter | Apache CXF (SOAP client) |
 | `outbound-kafka` | Outbound adapter | SmallRye Reactive Messaging |
 | `external-outbound-rest` | External system stub | JAX-RS + Kafka producer |
-| `external-outbound-soap` | External system stub | CXF SOAP server + Kafka producer |
+| `external-outbound-soap` | External system stub | CXF SOAP server + Kafka producer (bakery: Avro, owns the schema) |
 | `external-outbound-kafka` | External system stub | Kafka consumer + producer |
 | `external-inbound-kafka` | External system stub | Quarkus Scheduler + Kafka producer |
 | `app-server` | Deployable | Quarkus runner, no business logic |
@@ -232,7 +233,7 @@ Which tests cover what (all in `app-server` unless noted):
 | Stores, shipments, replenishment | `ReplenishmentFlowTest`, `AutoReplenishmentFlowTest`, `ShipmentFlowTest`, `ShipmentTransitFlowTest`, `DcSeedFlowTest`, `AutoPurchasingFlowTest` |
 | Cashpoints, store occupancy | `CashpointFlowTest`, `CashpointViaKafkaFlowTest`, `StoreOccupancyFlowTest`; `StoreSimulationTest` in `external-inbound-kafka`, `StoreMetricsVMTest` in `inbound-http-html` |
 | Live updates (SSE) | `InventoryEventsReceiverTest` |
-| Kafka error handling (DLQ, retry) | `KafkaMalformedMessageTest`, `KafkaTransientFailureTest` |
+| Kafka error handling (DLQ, retry, Avro, schema registry outage) | `KafkaMalformedMessageTest`, `KafkaTransientFailureTest`; `SchemaRegistryFailureHandlerTest` in `inbound-kafka` |
 | Package moves, new modules | `ArchitectureTest` |
 
 Interactive alternative: `mvn -pl app-server quarkus:test` (Quarkus continuous

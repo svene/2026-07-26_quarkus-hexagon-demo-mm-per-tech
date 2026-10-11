@@ -118,6 +118,10 @@ UI-only events (`ReplenishmentChanged`, `SupplierOrdersChanged`) only feed secti
 - **Partitions (should do).** With Dev Services every topic has one partition, so only one pod consumes a topic and the
   other one idles (fine for failover, no parallelism). For parallel processing: several partitions per topic, with the
   product name as the message key, so all messages for one product stay in order.
+- **Schema registry (`bakery-deliveries`, Avro).** A shared service like Kafka itself; both pods read schemas from it,
+  and nothing pod-specific is stored there. Its outage stops the bakery channel (`SchemaRegistryFailureHandler`,
+  fail-stop) on whichever pod consumes the topic; after the registry is back, a restart of that pod resumes at the
+  uncommitted record.
 - **Graceful shutdown.** On SIGTERM, Quarkus must stop consuming, finish the message in flight and commit its offset
   before it exits: `quarkus.shutdown.timeout` (e.g. 20 s) below the pod's `terminationGracePeriodSeconds`.
 
@@ -139,7 +143,8 @@ Still to keep in mind:
 - Rolling updates run old and new versions side by side for a while, so schema changes must be **expand/contract**:
   add a column in one release, start using it in the next, drop the old one in a third. Never rename in place.
 - The same holds for Kafka message formats and the SSE / fragment contract between old and new pods: new fields
-  optional, readers tolerant.
+  optional, readers tolerant. For the Avro channel (`bakery-deliveries`) the registry's compatibility rules can enforce
+  this; for the JSON channels it is a convention.
 
 ## 6. Kubernetes and configuration (must do, outside the code)
 
@@ -157,8 +162,9 @@ Still to keep in mind:
   (`LeadTime`) would be lost when a pod stops (for the carrier, `ShipmentCatchUpReceiver` re-sends shipments still in
   transit after 2 min). In Kubernetes they would be separate deployments; the app's REST/SOAP
   client URLs (`%dev` / `%test` point to `localhost`) then come from config.
-- **No Dev Services.** Postgres, MongoDB and Kafka come from config (`quarkus.datasource.*`, `quarkus.mongodb.*`,
-  `kafka.bootstrap.servers`), secrets from Kubernetes Secrets.
+- **No Dev Services.** Postgres, MongoDB, Kafka and the schema registry come from config (`quarkus.datasource.*`,
+  `quarkus.mongodb.*`, `kafka.bootstrap.servers`, `mp.messaging.connector.smallrye-kafka.apicurio.registry.url`),
+  secrets from Kubernetes Secrets.
 
 ## Suggested order
 

@@ -32,5 +32,10 @@
       <groupId>io.quarkus</groupId>
       <artifactId>quarkus-messaging</artifactId>
     </dependency>
+    <!-- bakery-deliveries is sent as Avro; the schema (src/main/resources/avro) is owned here. -->
+    <dependency>
+      <groupId>io.quarkus</groupId>
+      <artifactId>quarkus-apicurio-registry-avro</artifactId>
+    </dependency>
   </dependencies>
 </project>

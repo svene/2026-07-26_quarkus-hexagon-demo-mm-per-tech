@@ -3,6 +3,8 @@ package org.svenehrke.triptychdemo.feature.bakery;
 import org.svenehrke.triptychdemo.cross.auditlog.AuditLogHandler;
 import org.svenehrke.triptychdemo.cross.inventory.InventoryHandler;
 
+import com.acmebakery.delivery.DeliveryNotification;
+
 import io.smallrye.common.annotation.RunOnVirtualThread;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -26,27 +28,27 @@ public class BakeryDeliveryReceiver {
     @Incoming("bakery-deliveries")
     @RunOnVirtualThread
     @Retry(maxRetries = 3, delay = 1, delayUnit = ChronoUnit.SECONDS, abortOn = UnprocessableMessageException.class)
-    public void receive(RawBakeryDelivery message) {
+    public void receive(DeliveryNotification message) {
         logReceived(message);
         validated(message).ifPresent(inventoryHandler::updateBakeryAmount);
     }
 
-    private void logReceived(RawBakeryDelivery message) {
+    private void logReceived(DeliveryNotification message) {
         auditLog.log("BakeryDeliveryReceiver: BAKERY_DELIVERY_RECEIVED",
-            message == null ? "null payload (tombstone)" : message.productName() + " qty=" + message.quantity());
+            message == null ? "null payload (tombstone)" : message.getProductName() + " qty=" + message.getQuantity());
     }
 
     // Empty if the message is invalid (audit-logged, then skipped).
-    private Optional<BakeryDelivery> validated(RawBakeryDelivery message) {
+    private Optional<BakeryDelivery> validated(DeliveryNotification message) {
         rejectUnprocessable(message);
-        // Mapping: RawBakeryDelivery -> BakeryDelivery:
-        return switch (BakeryDelivery.parse(message.productName(), message.quantity())) {
+        // Mapping: DeliveryNotification (generated from the supplier's Avro schema) -> BakeryDelivery:
+        return switch (BakeryDelivery.parse(message.getProductName(), message.getQuantity())) {
             case ParsedBakeryDelivery.Invalid invalid -> {
                 String errors = invalid.violations().stream()
                     .map(ConstraintViolation::getMessage)
                     .collect(Collectors.joining(", "));
                 auditLog.log("BakeryDeliveryReceiver: INVALID",
-                    "%s, %d: %s".formatted(message.productName(), message.quantity(), errors));
+                    "%s, %d: %s".formatted(message.getProductName(), message.getQuantity(), errors));
                 yield Optional.empty();
             }
             case BakeryDelivery bakeryDelivery -> Optional.of(bakeryDelivery);
@@ -55,7 +57,7 @@ public class BakeryDeliveryReceiver {
 
     // UnprocessableMessageException skips @Retry and sends the message to the dead-letter topic (see DeadLetterOrFailStop).
     // Undeserializable messages never get here: SmallRye sends those to the DLQ directly.
-    private static void rejectUnprocessable(RawBakeryDelivery message) {
+    private static void rejectUnprocessable(DeliveryNotification message) {
         if (message == null) {
             throw new UnprocessableMessageException("null payload (tombstone)");
         }

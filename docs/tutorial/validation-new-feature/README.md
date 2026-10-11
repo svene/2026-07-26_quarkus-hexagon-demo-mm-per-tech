@@ -126,6 +126,15 @@ mp.messaging.incoming.flower-deliveries.dead-letter-queue.value.serializer=io.qu
 Result: undeserializable messages and `UnprocessableMessageException`s go to the dead-letter topic,
 other exceptions are retried and then stop the channel without committing.
 
+**If the supplier sends Avro** (with a schema in the registry), copy the `bakery-deliveries` channel
+instead. The receiver and its `parse()` stay exactly as above; only the message type (generated from
+a copy of the supplier's schema, see `inbound-kafka/pom.xml`), the deserializer and the
+configuration change. Keep `value-deserialization-failure-handler=schema-registry-failure-handler`:
+without it, every message goes to the DLQ while the registry is down. The schema only checks
+structure, so `@Min`/`@Max`/`@NotBlank` are still needed. Details: `validation.md`, "One channel
+with Avro", and how it came about: steps [15](../validation-history/15-avro-schema.md) and
+[16](../validation-history/16-registry-outage.md) of the history.
+
 ### JSON API (`inbound-http-jsonapi`)
 
 A **bare** request record: no constraint annotations, no `@Valid`, boxed `Integer` so a missing

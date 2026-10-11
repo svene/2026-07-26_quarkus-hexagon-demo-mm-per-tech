@@ -1,4 +1,4 @@
-# Step 15: Recap
+# Step 17: Recap
 
 We started with receivers that passed `(String, int)` straight into the core
 ([step 1](01-no-validation.md)). This is where we ended up.
@@ -51,6 +51,9 @@ switch (Xxx.parse(...)) {
 The core and the outbound ports take `Xxx`, never the primitives. An ArchUnit test keeps inbound
 adapters from calling the constructor ([step 6](06-enforcing-parse.md)).
 
+That holds on the Avro channel, too ([step 15](15-avro-schema.md)): the schema replaces the raw
+record and the Jackson deserializer, not `parse()`. A schema says "int", not "at least 1".
+
 ## Layers × boundaries
 
 What happens to each kind of bad input, at each boundary:
@@ -58,9 +61,11 @@ What happens to each kind of bad input, at each boundary:
 | Layer | Example | Kafka consumer | JSON API | HTML form |
 |---|---|---|---|---|
 | **Transport** | invalid JSON, `"quantity": "abc"` | dead-letter topic (SmallRye) | `400`, resource-local exception mapper | — (everything is text) |
+| | Avro channel: not Avro, unknown schema id | dead-letter topic (SmallRye) | — | — |
 | | tombstone, `"items": null` | `UnprocessableMessageException` → dead-letter topic | — | — |
 | | database down | `@Retry`, then stop the channel without committing | `500` | `500` |
-| **Structure** | missing body or field | (covered by the transport row) | `400` from `structureErrors()` | — |
+| | Avro channel: schema registry down | `SchemaRegistryFailureHandler`: retry, then stop the channel without committing | — | — |
+| **Structure** | missing body or field | JSON: covered by the transport row; Avro: the schema | `400` from `structureErrors()` | — |
 | **Domain constraints** | blank name, quantity `-5`, `"abc"` in a form | audit-log `INVALID`, next message | `400` from the `Invalid` branch | `400` HTML fragment below the form |
 | **Business rules** | not enough stock | cashpoint: sell, cap at 0, log `STOCK_DISCREPANCY` | `409 Conflict` | shop page with `409` and the shortages |
 
@@ -88,6 +93,11 @@ waiting for the answer.
 | `Invalid(List<String>)`, or a third case `Unparseable`, for text input | Loses path and value / every `switch` must handle a case it can't get | [12](12-html-form-text.md) |
 | Stock as a `ConstraintViolation` | Depends on state; must be decided atomically; it is a `409`, not a `400` | [14](14-business-rules.md) |
 | A shared `Validated<T>` helper for the HTTP receivers | More types and plumbing than the two-branch `switch` it would replace | — |
+| Constraints in the Avro schema instead of `parse()` | Avro has types, not value constraints; and the producer may not use the schema at all | [15](15-avro-schema.md) |
+| `apicurio.registry.use-specific-avro-reader` | Finds the generated class through the wrong class loader under `@QuarkusTest`; every message ends up in the DLQ | [15](15-avro-schema.md) |
+| A generated class on the supplier side too (or a shared schema module) | Duplicate classes in the one app JVM; the supplier owns the schema, we copy it | [15](15-avro-schema.md) |
+| An in-memory `mock://` registry, or Avro without a registry | One JVM only / no central contract and no compatibility check | [15](15-avro-schema.md) |
+| Telling a registry outage apart in `DeadLetterOrFailStop` | It only gets the exception message, so it would match strings | [16](16-registry-outage.md) |
 
 The last one never made it into a step. Once the Kafka receivers had a small `validated(message)`
 helper returning `Optional<Xxx>`, we considered the same for the HTTP receivers: a sealed

@@ -28,6 +28,8 @@
     <extra-enforcer-rules.version>1.12.1</extra-enforcer-rules.version>
     <record-builder.version>53</record-builder.version>
     <maven-compiler-plugin.version>3.16.0</maven-compiler-plugin.version>
+    <!-- Must match the Avro version of the Quarkus BOM (org.apache.avro:avro). -->
+    <avro.version>1.12.1</avro.version>
   </properties>
 
   <modules>

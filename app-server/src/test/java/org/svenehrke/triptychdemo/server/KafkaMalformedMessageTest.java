@@ -1,5 +1,6 @@
 package org.svenehrke.triptychdemo.server;
 
+import com.acmebakery.delivery.DeliveryNotification;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
@@ -20,6 +21,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -41,6 +43,10 @@ import static org.awaitility.Awaitility.await;
  * The channels and their DLQs are remapped to probe-only topics, so the bad records can't leak
  * into other tests.
  * <p>
+ * bakery-deliveries is the Avro channel: its cases show which failures the schema takes over (bytes
+ * that aren't Avro of a registered schema) and which it doesn't (a schema-conforming message is still
+ * parsed and can still be invalid).
+ * <p>
  * Tagged {@code slow}: the profile starts a Quarkus instance of its own; the quick suite
  * ({@code -DexcludedGroups=slow}) skips it.
  */
@@ -53,7 +59,7 @@ class KafkaMalformedMessageTest {
         @Override
         public Map<String, String> getConfigOverrides() {
             var config = new HashMap<String, String>();
-            for (String channel : List.of("fruit-deliveries", "vegetables-deliveries", "dairy-deliveries", "cashpoint-purchases")) {
+            for (String channel : List.of("fruit-deliveries", "vegetables-deliveries", "dairy-deliveries", "bakery-deliveries", "cashpoint-purchases")) {
                 config.put("mp.messaging.incoming.%s.topic".formatted(channel), "probe-" + channel);
                 config.put("mp.messaging.incoming.%s.auto.offset.reset".formatted(channel), "earliest");
                 config.put("mp.messaging.incoming.%s.dead-letter-queue.topic".formatted(channel), "probe-" + channel + "-dlq");
@@ -63,6 +69,7 @@ class KafkaMalformedMessageTest {
     }
 
     static KafkaProducer<String, String> producer;
+    static KafkaProducer<String, DeliveryNotification> avroProducer;
     static String bootstrap;
 
     @Inject TestAuditLogHelper auditHelper;
@@ -74,11 +81,13 @@ class KafkaMalformedMessageTest {
             ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, bootstrap,
             ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, StringSerializer.class,
             ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, StringSerializer.class));
+        avroProducer = TestAvroProducer.create(bootstrap);
     }
 
     @AfterAll
     static void closeProducer() {
         producer.close();
+        avroProducer.close();
     }
 
     @BeforeEach
@@ -149,8 +158,44 @@ class KafkaMalformedMessageTest {
             assertThat(header(r, "dead-letter-topic")).isEqualTo("probe-cashpoint-purchases"));
     }
 
+    @Test
+    void undecodable_avro_goes_to_dlq_and_channel_keeps_consuming() throws Exception {
+        // A producer that ignored the schema (plain JSON: no magic byte, no schema id) ...
+        send("probe-bakery-deliveries", "{not json");
+        // ... one with a schema id the registry doesn't know (magic byte 0, id 9999, then two bytes) ...
+        String unknownSchemaId = new String(ByteBuffer.allocate(7).put((byte) 0).putInt(9999).put((byte) 2).put((byte) 4).array(),
+            StandardCharsets.US_ASCII);
+        send("probe-bakery-deliveries", unknownSchemaId);
+        // ... and a tombstone.
+        send("probe-bakery-deliveries", null);
+        sendAvro("probe-bakery-deliveries", new DeliveryNotification("Croissant", 5));
+
+        assertProcessed("InventoryHandler: BAKERY_INVENTORY_UPDATED", "dc: Croissant +5");
+        var dead = readDlq("probe-bakery-deliveries-dlq", 3);
+        assertDeadLetter(dead.get(0), "{not json", "probe-bakery-deliveries");
+        assertDeadLetter(dead.get(1), unknownSchemaId, "probe-bakery-deliveries");
+        // The Avro DLQ serializer keeps a tombstone a tombstone (the JSON channels write "null").
+        assertDeadLetter(dead.get(2), null, "probe-bakery-deliveries");
+        assertThat(header(dead.get(2), "dead-letter-reason")).isEqualTo("null payload (tombstone)");
+    }
+
+    @Test
+    void schema_conforming_avro_message_is_still_parsed() throws Exception {
+        // The schema says "int", not "at least 1": the receiver's parse() rejects it, as on the JSON channels.
+        sendAvro("probe-bakery-deliveries", new DeliveryNotification("Bagel", -5));
+        sendAvro("probe-bakery-deliveries", new DeliveryNotification("Pretzel", 5));
+
+        assertProcessed("InventoryHandler: BAKERY_INVENTORY_UPDATED", "dc: Pretzel +5");
+        assertThat(auditHelper.findEventDetails("BakeryDeliveryReceiver: INVALID"))
+            .containsExactly("Bagel, -5: must be greater than or equal to 1");
+    }
+
     private void send(String topic, String value) throws Exception {
         producer.send(new ProducerRecord<>(topic, value)).get();
+    }
+
+    private void sendAvro(String topic, DeliveryNotification value) throws Exception {
+        avroProducer.send(new ProducerRecord<>(topic, value)).get();
     }
 
     private void assertProcessed(String event, String... details) {

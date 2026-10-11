@@ -123,12 +123,21 @@ Every stub publishes its delivery after the supplier lead time (`supplier-stub.l
   - Outgoing: `mp.messaging.outgoing.meat-deliveries-out.topic=meat-deliveries`
   - Incoming: `mp.messaging.incoming.meat-deliveries.topic=meat-deliveries`
 
-**Topic: bakery-deliveries**
-- **Producer**: BakerySupplierStub (in external-outbound-soap)
-- **Consumer**: BakeryDeliveryReceiver (in inbound-kafka)
+**Topic: bakery-deliveries** (the one Avro topic; every other topic carries JSON)
+- **Producer**: BakerySupplierStub (in external-outbound-soap), sends a `GenericRecord` built from the schema it owns,
+  `src/main/resources/avro/DeliveryNotification.avsc` (`com.acmebakery.delivery.DeliveryNotification`:
+  `productName: string`, `quantity: int`), and registers that schema (`auto-register`)
+- **Consumer**: BakeryDeliveryReceiver (in inbound-kafka), receives `DeliveryNotification`, generated in inbound-kafka
+  from a build-time copy of the supplier's schema (`maven-resources-plugin` + `avro-maven-plugin`); deserializer
+  `feature.bakery.DeliveryMessageDeserializer` (Apicurio's, with the copy pinned as reader schema)
+- **Format**: magic byte `0` + 4-byte content id + Avro binary (Confluent-compatible, no headers); schema registry:
+  Apicurio 3.x, started by Dev Services in dev/test
 - **Trigger**: Admin POST /admin/order-bakery
+- **Failures**: undecodable records → `bakery-deliveries-dlq` (as on the JSON topics); registry unavailable → retried,
+  then the channel stops (`SchemaRegistryFailureHandler`, `value-deserialization-failure-handler`)
 - **Config**: 
-  - Outgoing: `mp.messaging.outgoing.bakery-deliveries-out.topic=bakery-deliveries`
+  - Outgoing: `mp.messaging.outgoing.bakery-deliveries-out.topic=bakery-deliveries`,
+    `value.serializer=io.apicurio.registry.serde.avro.AvroKafkaSerializer`
   - Incoming: `mp.messaging.incoming.bakery-deliveries.topic=bakery-deliveries`
 
 ### Two-Topic Kafka Supplier Cycle (NonFood)

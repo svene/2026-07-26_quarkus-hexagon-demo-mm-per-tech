@@ -19,7 +19,7 @@ public class DeliveryMessageDeserializer extends ObjectMapperDeserializer<RawFru
 
 ```properties
 mp.messaging.incoming.fruit-deliveries.topic=fruit-deliveries
-mp.messaging.incoming.fruit-deliveries.value.deserializer=com.example.DeliveryMessageDeserializer
+mp.messaging.incoming.fruit-deliveries.value.deserializer=org.svenehrke.triptychdemo.feature.fruit.DeliveryMessageDeserializer
 ```
 
 ## The problem

@@ -1,8 +1,8 @@
 # From No Validation to "Parse, Don't Validate"
 
-A short tutorial in 15 steps. It retells how input validation grew in a Quarkus application with a
+A short tutorial in 17 steps. It retells how input validation grew in a Quarkus application with a
 hexagonal architecture: from receivers that passed raw input straight into the core, to one pattern
-used at every inbound boundary, Kafka and HTTP alike.
+used at every inbound boundary, Kafka and HTTP alike, and what a schema registry changes about it.
 
 Each step is a small Markdown file that builds on the previous one and takes about five minutes to
 read. The code is given as snippets, not as a runnable project. They are written to be copied and
@@ -24,7 +24,8 @@ A supermarket keeps an inventory of products.
   (`POST /api/products/order-fruits`) and via an HTML form.
 
 The application has six more commodities (vegetables, dairy, …) and a multi-item purchase. They are
-mentioned only where they add something new.
+mentioned only where they add something new: Part 3 uses **bakery deliveries**, the one channel
+that carries Avro instead of JSON.
 
 The architecture has three parts that matter here:
 
@@ -40,8 +41,8 @@ layer:
 
 | Layer | Example | Handled in |
 |---|---|---|
-| Transport | invalid JSON, a tombstone, the database is down | Kafka failure strategy, JAX-RS exception mappers |
-| Structure | a missing field, `"quantity": "abc"` | the wire-format DTO |
+| Transport | invalid JSON, a tombstone, the database or the schema registry is down | Kafka failure strategy and deserialization failure handler, JAX-RS exception mappers |
+| Structure | a missing field, `"quantity": "abc"` | the wire-format DTO, or the Avro schema |
 | Domain constraints | a blank name, a quantity of `-5` | the domain record's `parse()` |
 | Business rules | not enough stock | the use case in the core |
 
@@ -66,7 +67,12 @@ layer:
 12. [HTML form text](12-html-form-text.md): a quantity that arrives as text
 13. [Multi-item purchase](13-multi-item-purchase.md): all or nothing
 14. [Business rules](14-business-rules.md): where validation ends
-15. [Recap](15-recap.md): the final picture
+
+**Part 3: A schema registry**
+
+15. [A schema on the wire](15-avro-schema.md): Avro on one Kafka channel, and what it doesn't replace
+16. [The registry is down](16-registry-outage.md): a deserialization failure that isn't the record's fault
+17. [Recap](17-recap.md): the final picture
 
 The reference for the finished mechanism is
 [`docs/architecture/validation.md`](../../architecture/validation.md). This tutorial tells how we

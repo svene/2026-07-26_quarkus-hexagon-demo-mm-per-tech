@@ -1,5 +1,7 @@
 package org.svenehrke.triptychdemo.server;
 
+import com.acmebakery.delivery.DeliveryNotification;
+import io.smallrye.common.annotation.Identifier;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
@@ -20,6 +22,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.svenehrke.triptychdemo.cross.kafka.SchemaRegistryFailureHandler;
 import org.svenehrke.triptychdemo.cross.purchasing.SupplierOrderService;
 import org.svenehrke.triptychdemo.cross.products.ProductType;
 
@@ -33,6 +36,8 @@ import java.util.stream.Collectors;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -45,6 +50,9 @@ import static org.mockito.Mockito.doThrow;
  * receiver's {@code @Retry}. If that doesn't help, the channel stops without committing the offset
  * (failure-strategy=dead-letter-or-fail-stop), so the message is processed again after a restart;
  * it must NOT go to the dead-letter topic.
+ * <p>
+ * The same holds for the Avro channel (bakery-deliveries) when the schema registry is unavailable: its
+ * consumer is pointed at a registry that isn't there (SchemaRegistryFailureHandler).
  * <p>
  * Each test uses its own channel, because a stopped channel stays stopped for the rest of this
  * Quarkus instance. The channels are remapped to probe-only topics, as in
@@ -59,17 +67,22 @@ import static org.mockito.Mockito.doThrow;
 class KafkaTransientFailureTest {
 
     static final String VEGETABLES_GROUP = "transient-probe-vegetables";
+    static final String BAKERY_GROUP = "transient-probe-bakery";
 
     public static class ProbeTopics implements QuarkusTestProfile {
         @Override
         public Map<String, String> getConfigOverrides() {
             var config = new HashMap<String, String>();
-            for (String channel : List.of("fruit-deliveries", "vegetables-deliveries")) {
+            for (String channel : List.of("fruit-deliveries", "vegetables-deliveries", "bakery-deliveries")) {
                 config.put("mp.messaging.incoming.%s.topic".formatted(channel), "transient-" + channel);
                 config.put("mp.messaging.incoming.%s.auto.offset.reset".formatted(channel), "earliest");
                 config.put("mp.messaging.incoming.%s.dead-letter-queue.topic".formatted(channel), "transient-" + channel + "-dlq");
             }
             config.put("mp.messaging.incoming.vegetables-deliveries.group.id", VEGETABLES_GROUP);
+            config.put("mp.messaging.incoming.bakery-deliveries.group.id", BAKERY_GROUP);
+            // Nothing listens on port 1: the bakery consumer can't fetch any schema. The other channels (and the
+            // test's own producer) keep the registry Dev Services started.
+            config.put("mp.messaging.incoming.bakery-deliveries.apicurio.registry.url", "http://localhost:1/apis/registry/v3");
             return config;
         }
     }
@@ -79,6 +92,7 @@ class KafkaTransientFailureTest {
 
     @Inject TestAuditLogHelper auditHelper;
     @InjectSpy SupplierOrderService supplierOrderService;
+    @InjectSpy @Identifier(SchemaRegistryFailureHandler.IDENTIFIER) SchemaRegistryFailureHandler schemaRegistryFailureHandler;
 
     @BeforeAll
     static void createProducer() {
@@ -148,6 +162,40 @@ class KafkaTransientFailureTest {
         // Nothing committed: after a restart, the consumer group starts again at Leek.
         try (var admin = AdminClient.create(Map.of(AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG, bootstrap))) {
             var committed = admin.listConsumerGroupOffsets(VEGETABLES_GROUP)
+                .partitionsToOffsetAndMetadata().get();
+            assertThat(committed.values()).allSatisfy(offset ->
+                assertThat(offset == null ? 0 : offset.offset()).isZero());
+        }
+    }
+
+    @Test
+    void schema_registry_outage_stops_the_channel_without_dead_lettering() throws Exception {
+        var outages = new AtomicInteger();
+        doAnswer(invocation -> {
+            try {
+                return invocation.callRealMethod();
+            } catch (RuntimeException e) {
+                outages.incrementAndGet();
+                throw e;
+            }
+        }).when(schemaRegistryFailureHandler).decorateDeserialization(any(), anyString(), anyBoolean(), anyString(), any(), any());
+
+        try (var avroProducer = TestAvroProducer.<DeliveryNotification>create(bootstrap)) {
+            // A valid message: only the registry lookup fails. Without the handler, it would go to the DLQ.
+            avroProducer.send(new ProducerRecord<>("transient-bakery-deliveries", new DeliveryNotification("Croissant", 5))).get();
+
+            // Retried (schema-registry-failure-handler.*), then thrown on: SmallRye stops the channel.
+            await().atMost(15, SECONDS).untilAsserted(() -> assertThat(outages).hasValue(1));
+
+            avroProducer.send(new ProducerRecord<>("transient-bakery-deliveries", new DeliveryNotification("Pretzel", 5))).get();
+            await().during(2, SECONDS).atMost(3, SECONDS).untilAsserted(() ->
+                assertThat(auditHelper.findEventDetails("BakeryDeliveryReceiver: BAKERY_DELIVERY_RECEIVED")).isEmpty());
+        }
+
+        assertThat(countRecords("transient-bakery-deliveries-dlq")).isZero();
+        // Nothing committed: after a restart (registry back), the consumer group starts again at Croissant.
+        try (var admin = AdminClient.create(Map.of(AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG, bootstrap))) {
+            var committed = admin.listConsumerGroupOffsets(BAKERY_GROUP)
                 .partitionsToOffsetAndMetadata().get();
             assertThat(committed.values()).allSatisfy(offset ->
                 assertThat(offset == null ? 0 : offset.offset()).isZero());

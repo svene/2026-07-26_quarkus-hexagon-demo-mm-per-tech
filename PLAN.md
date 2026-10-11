@@ -1265,16 +1265,17 @@ sends transient failures to the DLQ and introduce `UnprocessableMessageException
 checklist), sits next to it; both are linked from README.md and docs/README.md.
 - To be continued in a new session: write `README.md` of the tutorial first, then the steps in order.
 
-## avro-fruit-deliveries: Avro + schema registry on one delivery channel (PLAN, awaiting approval)
+## avro-bakery-deliveries: Avro + schema registry on one delivery channel (DONE 2026-10-11)
 
-Added 2026-10-11 at the user's request, after an elaboration. A pilot on **one channel, `fruit-deliveries`**: delivery
-topics fit because the external supplier owns their schema, and fruit is the reference example in `validation.md`. All
-other channels stay JSON, so the docs can show both side by side.
+Added 2026-10-11 at the user's request, after an elaboration. A pilot on **one channel, `bakery-deliveries`**
+(producer: the SOAP bakery supplier stub in `external-outbound-soap`): delivery topics fit because the external
+supplier owns their schema. All other channels stay JSON, so the docs can show both side by side. Bakery isn't used
+by `KafkaMalformedMessageTest` / `KafkaTransientFailureTest`, so those stay as they are.
 
 ### Decisions (elaborated 2026-10-11)
 
 - **Avro changes the wire format, not the validation mechanism.** It covers structure (fields present, types,
-  nullability); `@NotBlank` / `@Min(1) @Max(10_000)`, `parse()`, `ParsedFruitDelivery`, the ArchUnit rule and core stay
+  nullability); `@NotBlank` / `@Min` / `@Max`, `parse()`, `ParsedBakeryDelivery`, the ArchUnit rule and core stay
   unchanged. A schema-conforming supplier can still send `quantity = -5`.
 - **No trust in the producer.** The broker accepts any bytes and the deserializer trusts whatever schema id a message
   carries; broker-side schema-id validation exists only in Confluent Server / Redpanda, and even that doesn't check the
@@ -1286,47 +1287,98 @@ other channels stay JSON, so the docs can show both side by side.
 - **The one design consequence: deserialization errors aren't all permanent any more.** An unreachable registry shows
   up as a deserialization failure too; `DeadLetterOrFailStop` would send every message to the DLQ during an outage.
   Registry I/O failures → fail-stop (transient); unknown schema id, garbage payload → DLQ (permanent).
+- **The schema lives with the supplier** (`external-outbound-soap/src/main/avro/BakeryDelivery.avsc`, supplier
+  namespace, e.g. `com.acmebakery.delivery`), **no schema module**. The consumer gets a copy at build time
+  (`maven-resources-plugin` `copy-resources` in `inbound-kafka`, phase `generate-sources`, from
+  `../external-outbound-soap/src/main/avro` into `target/avro`), and `avro-maven-plugin` generates the class from that
+  copy (`stringType=String`; Quarkus's own Avro codegen only runs in modules with the Quarkus build plugin). The copy
+  is not committed: the supplier's file is the single source, as a registry download would be in real life. No Maven
+  dependency between the two modules; the reactor order stays as it is, since only a file path is shared.
+- **Only the consumer generates classes; the supplier stub sends a `GenericRecord`** built from its `.avsc`. Both
+  sides generating from the same schema would put two classes with the same full name into the one app JVM
+  (`banDuplicateClasses` in `app-server` fails the build), and renaming the consumer's copy breaks the specific
+  reader, which looks the class up by the writer schema's name. In real life the supplier is a separate JVM and this
+  question doesn't arise; the stub is a stand-in, so a `GenericRecord` there is fine.
+
+### Spike results (2026-10-11)
+
+Spike code is the real code for steps 1-3 (kept, not yet staged); the two throwaway probe tests are deleted.
+
+- **Versions:** the Quarkus 3.33.2.1 BOM brings Apicurio serdes 3.1.7 and Avro 1.12.1 (`avro.version` in the root
+  POM for `avro-maven-plugin`). Dev Services starts `quay.io/apicurio/apicurio-registry:3.1.7` next to Kafka in dev
+  and `@QuarkusTest`, container start ≈ 1.7 s (one-time image pull ≈ 40 s, 393 MB).
+- **Wire format:** magic byte `00` + 4-byte content id + Avro binary (Confluent-compatible); no headers. Pinned
+  explicitly (`headers.enabled=false`, `Default4ByteIdHandler`).
+- **Copy + codegen in one module's `generate-sources` works** (declaration order). `mvn install` passes, including
+  `banDuplicateClasses`. Dev mode (`mvn install` then `quarkus:dev`, as e2e does) works: SOAP order → Avro → DC +7.
+  Dev mode from a cleaned module fails, but that is the same for every module ("has not been compiled yet").
+- **The schema file lives in `src/main/resources/avro/`** of the supplier, not `src/main/avro`: the stub loads it
+  from the classpath for its `GenericRecord`, and Quarkus's own Avro codegen (which scans `src/main/avro`) can't
+  generate a second class from it.
+- **Record name `DeliveryNotification`**, not `BakeryDelivery`: that is core's domain record, and the receiver needs
+  both.
+- **`use-specific-avro-reader` doesn't work under `@QuarkusTest`:** it finds the class by the writer schema's name
+  through the thread's context class loader, which on the Kafka consumer thread is the JVM's `app` loader →
+  `DeliveryNotification cannot be cast to SpecificRecord` → every message in the DLQ. Fix: our own
+  `feature.bakery.DeliveryMessageDeserializer` (the name the other channels use) extends `AvroKafkaDeserializer` and
+  pins the reader schema: `SpecificDatumReader(writerSchema, DeliveryNotification.getClassSchema(), SpecificData of
+  the class's own loader)`. Arguably clearer anyway: the reader schema is our copy, explicitly.
+- **Failure shapes** (what `DeadLetterOrFailStop` receives is always a `RecordDeserializationException` with only the
+  message; the cause is lost - SmallRye keeps it only as strings in `deserialization-failure-*` headers):
+  - no magic byte (e.g. JSON): `artifact reference cannot be null` → DLQ, original bytes;
+  - unknown schema id: `ProblemDetails` (Kiota `ApiException`, status 404) → DLQ, original bytes;
+  - tombstone: `UnprocessableMessageException` → DLQ, now a real tombstone (Avro DLQ serializer passes `null`);
+  - **registry unreachable: `ConnectException` (in a `RuntimeException`/`ExecutionException` chain) → DLQ - the
+    predicted bug, confirmed: a valid message dead-lettered.**
+- **Fix for the outage (changes step 3):** not in `DeadLetterOrFailStop` (it can only match strings), but a SmallRye
+  `DeserializationFailureHandler` bean, `cross.kafka.SchemaRegistryFailureHandler`
+  (`value-deserialization-failure-handler`), which sees the real exception: registry unavailable (`IOException` in
+  the chain, or `ApiException` ≥ 500) → retried 3× with 500 ms backoff, then thrown on → SmallRye reports it as
+  fatal (`SRMSG18241`), the channel stops, nothing in the DLQ, offset uncommitted (fail-stop). Anything else →
+  failure headers + `null`, i.e. the DLQ path as without a handler. `DeadLetterOrFailStop` stays unchanged.
+- **Test time:** baseline before any change: full suite 1:44 (177 tests), quick suite 1:06. After the spike (Avro
+  wired in, no new tests yet): full suite 1:47, 177/177 green. Final measurement in step 6.
 
 ### Plan
 
-0. **Spike (timeboxed, results noted here before going on):** add the extension; check that the Apicurio Dev Service
-   starts next to Kafka in dev and `@QuarkusTest`, which Avro / Apicurio serde versions the Quarkus 3.33 BOM brings,
-   where the schema id travels (payload prefix vs. headers - pin it explicitly), what exception the deserializer throws
-   for (a) registry unreachable and (b) unknown id, wrapped in SmallRye's `RecordDeserializationException`, and what
-   the DLQ does with the original bytes and headers.
-1. **Schema module `fruit-supplier-schema`** (new, 16 child modules): `FruitDelivery.avsc`
-   (`productName: string`, `quantity: int`, supplier namespace, e.g. `com.fruitsupplier.delivery`), classes generated
-   with `avro-maven-plugin` (`stringType=String`; Quarkus codegen only runs in modules with the Quarkus build plugin).
-   It stands for the contract artifact the supplier publishes. Shared module, not one copy per side: two copies with
-   the same full Avro name would be duplicate classes in the one app JVM, and different names break the specific
-   reader's class lookup (it goes by the writer schema's name).
-2. **Producer side (`external-outbound-rest`, `FruitSupplierStub`):** sends the generated class instead of
-   `DeliveryMessage` (deleted); `fruit-deliveries-out` gets `AvroKafkaSerializer` with auto-register on (the supplier
-   registers its own schema).
-3. **Consumer side (`inbound-kafka`):** `FruitDeliveryReceiver` receives the generated class;
-   `RawFruitDelivery` and the fruit `DeliveryMessageDeserializer` are deleted; `fruit-deliveries` gets
-   `AvroKafkaDeserializer` with the specific reader on; DLQ value serializer = Avro serializer (records re-published
-   after `UnprocessableMessageException`). The tombstone check stays. `parse()` call unchanged.
-4. **`DeadLetterOrFailStop`:** `isUnprocessable()` treats a deserialization failure caused by registry I/O as
-   transient (exact cause types from step 0). Javadoc and the `application.properties` comment block updated.
-5. **ArchUnit:** core must not depend on `org.apache.avro` or the schema module's package (the schema is an adapter
-   concern).
-6. **Tests** (shared test helper for an Avro producer, beside the existing `StringSerializer` producers):
-   - `FruitOrderDeliveryFlowTest` unchanged - now proves the Avro path end to end.
-   - `KafkaMalformedMessageTest`: fruit cases with Avro: plain JSON on the Avro topic (producer ignored the schema) →
-     DLQ; unknown schema id → DLQ; schema-conforming but `quantity = -5` → `INVALID` in the audit log, skipped (Avro
-     doesn't make `parse()` redundant). The other channels' JSON cases unchanged.
-   - `KafkaTransientFailureTest`: its fruit messages sent as Avro.
-   - New (slow): registry unreachable → channel stops, nothing in the DLQ (fruit consumer pointed at a dead registry
-     URL in its own test profile; the message produced against the real one).
-   - e2e: unchanged; the dev server starts the registry via Dev Services.
-7. **Measure test time** before/after (quick suite, full suite, e2e). If the registry container costs noticeably,
-   report and decide before staging (fallback: single-object encoding).
-8. **Docs:** `validation.md` (section "One channel with Avro": what moves to the schema, what stays, why no trust),
-   `kafka-unprocessable-messages.md` (registry outage = transient), `architecture-flow-kafka-reference.md` (fruit
-   topic format), module docs via update-architecture-docs (new module, 16 modules), `two-pods_wip.md` (registry as a
-   shared dependency), `validation-new-feature/README.md` (one line: Avro channel - same `parse()`),
-   `docs/ai/session-notes.md`.
+0. **Spike (DONE 2026-10-11, results above):** add the extension; check that the Apicurio Dev Service
+   starts next to Kafka in dev and `@QuarkusTest`, which Avro / Apicurio serde versions the Quarkus 3.33 BOM brings
+   (`avro-maven-plugin` must match), where the schema id travels (payload prefix vs. headers - pin it explicitly),
+   what exception the deserializer throws for (a) registry unreachable and (b) unknown id, wrapped in SmallRye's
+   `RecordDeserializationException`, what the DLQ does with the original bytes and headers, and that the
+   copy-then-generate order works in one module's `generate-sources` (also from IntelliJ).
+1. **Supplier side (`external-outbound-soap`, DONE in the spike):** `src/main/resources/avro/DeliveryNotification.avsc`
+   (`productName: string`, `quantity: int`, namespace `com.acmebakery.delivery`); `BakerySupplierStub` sends a
+   `GenericRecord` instead of `DeliveryMessage` (deleted); `bakery-deliveries-out` gets `AvroKafkaSerializer` with
+   auto-register on (the supplier registers its own schema).
+2. **Consumer side (`inbound-kafka`, DONE in the spike):** copy + codegen; `BakeryDeliveryReceiver` receives the
+   generated `DeliveryNotification`; `RawBakeryDelivery` deleted; `DeliveryMessageDeserializer` now the Avro one with
+   the pinned reader schema; DLQ value serializer = Avro serializer. The tombstone check stays. `parse()` unchanged.
+3. **Registry outage (DONE, changed after the spike):** `SchemaRegistryFailureHandler` as above instead of a change
+   to `DeadLetterOrFailStop` (Javadoc pointer added); retries configurable (`schema-registry-failure-handler.retries`
+   = 3, `.backoff` = 500 ms, `%test` 100 ms, like the receivers' `@Retry`); comment block in `application.properties`.
+4. **ArchUnit: dropped.** Core has no Avro/Apicurio on its classpath (checked with `dependency:tree`), so using it
+   there is a compile error already; `ArchitectureTest` deliberately doesn't add rules the module graph enforces.
+5. **Tests (DONE)**, in the two existing probe classes (no extra Quarkus restart):
+   - `BakeryOrderDeliveryFlowTest` unchanged - proves the Avro path end to end (SOAP order → Avro delivery).
+   - `KafkaMalformedMessageTest` +2: plain JSON, unknown schema id and a tombstone on the Avro topic → DLQ (the
+     tombstone stays a tombstone), the next valid message is processed; schema-conforming `quantity = -5` →
+     `INVALID`, skipped.
+   - `KafkaTransientFailureTest` +1: bakery consumer pointed at a dead registry URL; a valid message → the handler
+     gives up once, nothing received, nothing in the DLQ, offset 0. Checked that it fails without the handler (the
+     message is dead-lettered).
+   - `SchemaRegistryFailureHandlerTest` (unit, new in `inbound-kafka`): connect error / timeout / 5xx transient,
+     404 / undecodable permanent. Helper `TestAvroProducer` (app-server tests).
+6. **Test time (DONE):** full suite 1:44 → 1:47 (179 tests, all green), quick suite 1:06 → 1:06, e2e 29/29 in
+   39.5 s (before: 34-39 s). No fallback needed.
+7. **Docs (DONE):** `validation.md` (Part 1 "One channel with Avro: `bakery-deliveries`", Part 2 "Why an Avro schema
+   doesn't replace `parse()`", references), `kafka-unprocessable-messages.md` (registry outages, project-independent),
+   `architecture-flow-kafka-reference.md`, `architecture-module-participants.md`, `architecture-flow.md`,
+   `two-pods_wip.md` (sections 4-6), `validation-new-feature/README.md`, `README.md`, `docs/ai/session-notes.md`.
+   Follow-up at the user's request (2026-10-11): the validation-history tutorial got a Part 3 - step 15
+   `15-avro-schema.md` (schema with the supplier, copy + codegen, own deserializer, no producer trust, `parse()`
+   stays) and step 16 `16-registry-outage.md` (`SchemaRegistryFailureHandler`); the recap moved to `17-recap.md`
+   (new table rows, five rejected alternatives); step 14 and the tutorial README lead into Part 3.
 
 Out of scope: a schema-evolution demo (v2 with a defaulted field, a rejected incompatible change) - possible follow-up.
 

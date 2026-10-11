@@ -104,7 +104,8 @@ Two mechanisms work together, configured on every incoming channel with
 strategy, `DeadLetterOrFailStop` in `inbound-kafka`):
 
 - **Deserialization failures** are routed to the DLQ by SmallRye itself, with the original bytes.
-  The receiver never sees them.
+  The receiver never sees them. (On the Avro channel, a deserialization failure because the schema
+  registry is unavailable is the exception; see "One channel with Avro" below.)
 - **Structural problems the receiver detects** (a `null` payload, or `items` missing or containing
   `null` entries) make the receiver throw an `UnprocessableMessageException`. The message is
   nacked, and the exception message becomes the `dead-letter-reason` header.
@@ -121,6 +122,60 @@ before the fix. `KafkaMalformedMessageTest` (`app-server`) sends each case to a 
 the DLQ record's value and headers, and checks that the next valid message is still processed.
 The general reasoning (why a DLQ and not stopping or skipping, and how to replay records) is in
 [`kafka-unprocessable-messages.md`](kafka-unprocessable-messages.md).
+
+---
+
+## One channel with Avro: `bakery-deliveries`
+
+`bakery-deliveries` is the one channel that carries **Avro** instead of JSON, with the schema in a
+schema registry (Apicurio; Dev Services starts it in dev and test, like Kafka). It shows what a
+schema changes at this boundary, and what it doesn't. Every other channel stays JSON.
+
+**What stays the same:** the receiver. `BakeryDeliveryReceiver` receives a `DeliveryNotification`
+(the class generated from the schema) instead of a `RawBakeryDelivery` record, and calls
+`BakeryDelivery.parse(message.getProductName(), message.getQuantity())` exactly like the JSON
+receivers. `BakeryDelivery`, `ParsedBakeryDelivery`, the constraints, the tombstone check and the
+ArchUnit rule are unchanged.
+
+**What the schema takes over:** structure. A message that decodes against the schema has every
+field, with the right type, and nothing `null` that the schema doesn't allow. A schema can't say
+"at least 1" or "not blank", though: a schema-conforming message with `quantity = -5` is rejected
+by `parse()` and audit-logged as `INVALID`, as on the JSON channels.
+
+**What the schema does *not* guarantee:** that the producer used it. The broker accepts any bytes,
+and the deserializer trusts whatever schema id a message carries. The guarantee comes from the
+consumer's own deserialization: it decodes with the writer schema (fetched from the registry by
+the id in the message) and resolves it against its own reader schema. Bytes that aren't Avro of a
+registered schema fail there and go to the DLQ, with the original bytes, like invalid JSON.
+
+| Message | Result |
+|---|---|
+| Plain JSON (producer ignored the schema: no magic byte, no schema id) | DLQ (`artifact reference cannot be null`) |
+| Unknown schema id | DLQ (the registry answers 404) |
+| Tombstone | DLQ via `UnprocessableMessageException`, as a real tombstone |
+| Schema-conforming, `quantity = -5` | `parse()` → `INVALID` in the audit log, skipped |
+| Valid, but the registry is unavailable | **Not** DLQ: retried, then the channel stops (see below) |
+
+**A new transient failure: the registry.** On a JSON channel a deserialization failure is always
+permanent. On an Avro channel it can also mean that the registry is down; sending those messages
+to the DLQ would dead-letter every valid message during an outage. `DeadLetterOrFailStop` can't
+tell the cases apart (SmallRye hands it a `RecordDeserializationException` with only the message),
+so a SmallRye `DeserializationFailureHandler`, `SchemaRegistryFailureHandler` (`inbound-kafka`,
+`cross.kafka`), decides with the real exception: an `IOException` in the cause chain or a registry
+answer ≥ 500 is retried (`schema-registry-failure-handler.retries`/`.backoff`, 3 × from 500 ms) and
+then thrown on, which stops the channel without committing (fail-stop, as for a database that is
+down). Anything else gets the default handling and goes to the DLQ.
+
+**Where the schema lives:** with the supplier, who owns it:
+`external-outbound-soap/src/main/resources/avro/DeliveryNotification.avsc`. The stub sends a
+`GenericRecord` built from it and registers it (`auto-register`). `inbound-kafka` copies the file at
+build time (`maven-resources-plugin`, `generate-sources`) and generates `DeliveryNotification` from
+the copy (`avro-maven-plugin`); there is no Maven dependency between the two modules. Its own
+`DeliveryMessageDeserializer` reads with the copy as the reader schema.
+
+`KafkaMalformedMessageTest` covers the DLQ cases and the `INVALID` one, `KafkaTransientFailureTest`
+the registry outage. Why it was built this way: "Why an Avro schema doesn't replace `parse()`" in
+Part 2.
 
 ---
 
@@ -477,6 +532,42 @@ through to a generic, unhelpful `500`. Keeping a separate (bare) `FruitOrderRequ
 the `switch` handles both outcomes directly, so there's nothing for a mapper to catch. (The
 resource's exception mappers only handle JSON that can't be deserialized at all; see above.)
 
+## Why an Avro schema doesn't replace `parse()`
+
+A schema and `parse()` check different things. The schema is a contract about the **shape** of a
+message: which fields, which types, what may be `null`, and how the shape may change over time (the
+registry rejects an incompatible new version when it is registered). Avro has no value constraints,
+so `@Min(1)`, `@Max(10_000)` and `@NotBlank` have nowhere to go; they stay in the domain record,
+declared once, for every boundary (the HTTP side has no schema at all).
+
+Nor does the schema make the consumer's checks redundant, because nothing forces the producer to use
+it: Kafka stores bytes, and the deserializer reads whatever schema id a message names. Broker-side
+schema-id validation exists only in commercial brokers (Confluent Server, Redpanda), and even there
+it checks the id, not the payload. So the consumer validates twice, and both checks are its own: by
+deserializing (structure) and by `parse()` (values). For a supplier who does use the schema, Avro
+moves the structural errors to *their* side, before the message is sent - that, and controlled
+schema evolution, is what it adds.
+
+**Choices made for the pilot**, and the alternatives:
+
+- **Registry via Dev Services** rather than an in-memory `mock://` registry (works within one JVM
+  only, and needs Confluent's serdes) or registry-less Avro single-object encoding (a schema
+  fingerprint instead of an id, known schemas kept locally: no infrastructure, but no central
+  contract and no compatibility check). Cost: one more container, about 1.7 s to start.
+- **The schema stays with the supplier and is copied**, not put into a shared schema module: the
+  supplier owns it, as with a registry download in real life. Only the consumer generates a class;
+  the stub uses a `GenericRecord`, because the same generated class in two modules of the one app
+  JVM would be a duplicate class (`banDuplicateClasses`), and a renamed copy would break Avro's
+  lookup of the class by the writer schema's name. A real supplier runs in a JVM of its own.
+- **An own deserializer instead of `apicurio.registry.use-specific-avro-reader`:** that option finds
+  the class through the thread's context class loader, which on the Kafka consumer thread under
+  `@QuarkusTest` is the JVM's `app` loader, not Quarkus's - the record then can't be cast to
+  `SpecificRecord`, and every message ended up in the DLQ. Pinning the reader schema explicitly is
+  clearer anyway.
+- **The outage decision in a `DeserializationFailureHandler`, not in `DeadLetterOrFailStop`:** only
+  the handler sees the exception itself; matching exception messages in the failure strategy would
+  be fragile.
+
 ## Why `quarkus-hibernate-validator` is declared per-module instead of relying on transitivity
 
 This follows this project's "declare what you use" convention: every module that imports
@@ -491,3 +582,6 @@ Jackson dependency at all, and each adapter module that (de)serializes JSON decl
 
 - [Quarkus – Validation with Hibernate Validator](https://quarkus.io/guides/validation)
 - [quarkusio/quarkus discussion #32275 — Hibernate Validator and reactive](https://github.com/quarkusio/quarkus/discussions/32275)
+- [Quarkus – Using Apache Kafka with Schema Registry and Avro](https://quarkus.io/guides/kafka-schema-registry-avro)
+- [Quarkus – Dev Services for Apicurio Registry](https://quarkus.io/guides/apicurio-registry-dev-services)
+- [Apicurio Registry 3.1 – Kafka client serializers/deserializers](https://www.apicur.io/registry/docs/apicurio-registry/3.1.x/getting-started/assembly-configuring-kafka-client-serdes.html)

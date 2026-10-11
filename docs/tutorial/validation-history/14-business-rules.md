@@ -140,4 +140,6 @@ shouldn't), is discussed in
 
 ## What is still wrong
 
-Nothing that this tutorial is about. The last step puts the whole picture in one table.
+Nothing at the HTTP boundary. Back on the Kafka side, one thing is still informal: the contract with
+the suppliers exists only as a Java record on our side. Part 3 tries a schema registry on one
+channel.

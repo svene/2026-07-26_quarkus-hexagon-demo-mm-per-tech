@@ -132,7 +132,7 @@ Complete inventory of all classes participating in the system flows, organized b
 - `DairyDeliveryReceiver` (`feature.dairy`) - Consumes from `dairy-deliveries` topic
 - `BeveragesDeliveryReceiver` (`feature.beverage`) - Consumes from `beverages-deliveries` topic
 - `MeatDeliveryReceiver` (`feature.meat`) - Consumes from `meat-deliveries` topic
-- `BakeryDeliveryReceiver` (`feature.bakery`) - Consumes from `bakery-deliveries` topic
+- `BakeryDeliveryReceiver` (`feature.bakery`) - Consumes from `bakery-deliveries` topic, the one Avro topic: receives `com.acmebakery.delivery.DeliveryNotification`, generated from a build-time copy of the supplier's schema; deserializer `DeliveryMessageDeserializer` (Apicurio's, reader schema pinned); a registry outage stops the channel (`cross.kafka.SchemaRegistryFailureHandler`) instead of dead-lettering
 - `NonFoodDeliveryReceiver` (`feature.nonfood`) - Consumes from `nonfood-deliveries` topic
 
 ### Other Event Receivers
@@ -410,7 +410,7 @@ Complete inventory of all classes participating in the system flows, organized b
 ### Supplier Stubs
 - `BeverageSupplierStub` - Mock SOAP endpoint for beverage supplier
 - `MeatSupplierStub` - Mock SOAP endpoint for meat supplier
-- `BakerySupplierStub` - Mock SOAP endpoint for bakery supplier
+- `BakerySupplierStub` - Mock SOAP endpoint for bakery supplier; owns the delivery schema (`src/main/resources/avro/DeliveryNotification.avsc`) and sends Avro (`GenericRecord`)
 - `LeadTime` - delays a stub's delivery
 
 **Responsibilities**:

@@ -21,7 +21,9 @@ import java.util.function.BiConsumer;
  * docs/architecture/kafka-unprocessable-messages.md).
  * <ul>
  *   <li>Dead letter: undeserializable records and {@link UnprocessableMessageException}. Retrying
- *       them gives the same failure every time.</li>
+ *       them gives the same failure every time. Exception: on an Avro channel a deserialization
+ *       failure can also mean the schema registry is unavailable, which is transient;
+ *       {@link SchemaRegistryFailureHandler} stops the channel for those before they get here.</li>
  *   <li>Fail-stop: everything else, i.e. transient failures such as a database that is down, which
  *       the receivers' {@code @Retry} couldn't overcome. The offset stays uncommitted, so the message
  *       is processed again after a restart, and the next messages aren't sent to the DLQ as well.</li>

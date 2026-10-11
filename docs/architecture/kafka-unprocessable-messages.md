@@ -136,6 +136,19 @@ treated as transient. A dedicated exception type for "this record can never be p
 that decision explicit. Most frameworks decide the failure strategy per consumer rather than per
 exception, so this split often needs a small custom error handler.
 
+**With a schema registry, a deserialization failure isn't always the record's fault.** For plain
+JSON, a record that can't be deserialized is broken for good. A schema-registry deserializer
+(Avro, Protobuf, JSON Schema) has a dependency, though: it fetches the writer schema by the id in
+the record. If the registry is unreachable, a perfectly valid record fails to deserialize, and a
+rule like "deserialization failure → DLQ" sends every record of the outage there. So the split
+has to look at the cause: a network error or a 5xx from the registry is transient (retry, then
+stop); a missing magic byte, an unknown schema id (404) or bytes that don't decode are the
+record's fault (DLQ). Frameworks often pass only a message string on to the failure strategy, so
+the decision belongs in the deserializer or its failure hook, where the exception itself is
+still at hand. Deserializers usually cache schemas by id, so an outage mostly hits records with an
+id the consumer hasn't seen yet (or whose cache entry has expired). How this codebase does it:
+[`validation.md`](validation.md), "One channel with Avro".
+
 Alternatives:
 
 - **Retry forever, with backoff.** It recovers on its own once the dependency is back, without a
@@ -267,7 +280,8 @@ event is common, because business users rely on it.
    event back to the producer (see "Business rejections are not technical failures").
 4. **Is the failure transient (a dependency is down), not the record's fault?** Then it is not a
    DLQ case either. Retry in place, and if that doesn't help, stop without committing (see
-   "Transient failures: retry, then stop").
+   "Transient failures: retry, then stop"). This includes a schema registry that is down, even
+   though it shows up as a deserialization failure.
 5. **In every case:** alert on the failure rate, and document who reviews the DLQ and how
    records are replayed.
 

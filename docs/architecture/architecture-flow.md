@@ -233,7 +233,7 @@ AdminReceiver.orderBakery()
    ├─ BakerySupplierService (outbound-webservice)
    │  └─ SOAP → BakerySupplierStub
    │     └─ Kafka: bakery-deliveries-out
-   │        └─ Topic: bakery-deliveries
+   │        └─ Topic: bakery-deliveries (Avro, schema registry)
    │           └─ BakeryDeliveryReceiver
    │              └─ InventoryHandler.update()
    │                 └─ InventoryService (PostgreSQL)
