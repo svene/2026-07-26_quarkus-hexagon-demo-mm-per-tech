@@ -148,6 +148,11 @@ serves automatically at the web root (`/css/bulma.min.css`,
 
 ## Developer guide
 
+How input validation grew from nothing to "parse, don't validate" is told in a 15-step tutorial,
+[`docs/tutorial/validation-history/`](docs/tutorial/validation-history/README.md). What to do about
+validation when you add a feature is in the short guide
+[`docs/tutorial/validation-new-feature/`](docs/tutorial/validation-new-feature/README.md).
+
 ### Repository layout
 
 ```

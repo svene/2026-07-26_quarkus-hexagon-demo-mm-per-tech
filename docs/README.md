@@ -47,6 +47,8 @@ Complete architecture documentation for the supermarket inventory system. All fi
   endpoint) and why they differ
 - Reference examples (currently: fruit only) plus known trade-offs and rollout status
 - **Audience**: Developers adding or reviewing validation on any inbound boundary
+- How we got there, step by step: the tutorial [`tutorial/validation-history/`](tutorial/validation-history/README.md)
+- What to do when adding a feature: the short guide [`tutorial/validation-new-feature/`](tutorial/validation-new-feature/README.md)
 
 ### Programming Model: Virtual Threads vs. Mutiny
 
