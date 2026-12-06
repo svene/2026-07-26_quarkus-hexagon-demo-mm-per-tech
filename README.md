@@ -5,6 +5,10 @@ with Quarkus.  One Maven module per adapter technology, a single combined
 domain+application core, and one deployable (`app-server`) that wires it all
 together.
 
+> **This repo is a demo of TTA.** The definition of the architecture (Triptych) and of its Technologies and
+> Techniques lives in [svene/2026-12-06_tta](https://github.com/svene/2026-12-06_tta). This repo stays the
+> supermarket demo that illustrates it.
+
 **[Concepts →](concepts.md)** Read about the business domain (supermarket inventory system), hexagonal architecture patterns (inbound ports/adapters, outbound ports/adapters), and the technologies used.
 
 ---
@@ -150,10 +154,10 @@ serves automatically at the web root (`/css/bulma.min.css`,
 
 ## Developer guide
 
-How input validation grew from nothing to "parse, don't validate" is told in a 15-step tutorial,
-[`docs/tutorial/validation-history/`](docs/tutorial/validation-history/README.md). What to do about
-validation when you add a feature is in the short guide
-[`docs/tutorial/validation-new-feature/`](docs/tutorial/validation-new-feature/README.md).
+The general guides live in TTA: how input validation grew from nothing to "parse, don't validate" is told in
+the [validation tutorial](https://github.com/svene/2026-12-06_tta/blob/main/docs/techniques/validation/tutorial/README.md); the technique itself is
+[validation](https://github.com/svene/2026-12-06_tta/blob/main/docs/techniques/validation/README.md); what to do about validation when you add a feature is in
+the [new-feature guide](https://github.com/svene/2026-12-06_tta/blob/main/docs/techniques/validation/new-feature.md).
 
 ### Repository layout
 

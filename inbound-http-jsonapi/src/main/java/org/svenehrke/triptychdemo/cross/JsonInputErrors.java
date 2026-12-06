@@ -10,7 +10,8 @@ import java.util.Optional;
 
 /**
  * Turns Jackson <em>deserialization</em> errors - JSON that never reaches a resource method - into
- * messages for the JSON API's {@code 400} body. Not validation: that is {@code parse()}'s job (see validation.md).
+ * messages for the JSON API's {@code 400} body. Not validation: that is {@code parse()}'s job (see
+ * https://github.com/svene/2026-12-06_tta/blob/main/docs/technologies/http-jsonapi/validation.md).
  * Used by resource-local {@code @ServerExceptionMapper} methods, so it only affects those resources.
  */
 public final class JsonInputErrors {

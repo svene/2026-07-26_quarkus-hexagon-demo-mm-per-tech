@@ -1,5 +1,9 @@
 # Architectural concepts
 
+> The general architecture (Triptych roles, module-per-technology, rules, Kafka conventions) is defined in
+> [TTA](https://github.com/svene/2026-12-06_tta), see its [architecture](https://github.com/svene/2026-12-06_tta/blob/main/docs/architecture/README.md). This file
+> keeps the demo's view of it, including the supermarket-specific flows.
+
 This document explains the conceptual decisions behind
 `quarkus-hexagon-demo-mm-per-tech` and what makes it a useful proof of concept.
 

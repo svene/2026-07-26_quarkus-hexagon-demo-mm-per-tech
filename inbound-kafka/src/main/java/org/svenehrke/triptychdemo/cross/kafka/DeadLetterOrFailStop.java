@@ -18,7 +18,7 @@ import java.util.function.BiConsumer;
 /**
  * Failure strategy {@code dead-letter-or-fail-stop}: a message that can never be processed goes to
  * the dead-letter topic, any other failure stops the channel (see
- * docs/architecture/kafka-unprocessable-messages.md).
+ * https://github.com/svene/2026-12-06_tta/blob/main/docs/technologies/kafka/unprocessable-messages.md).
  * <ul>
  *   <li>Dead letter: undeserializable records and {@link UnprocessableMessageException}. Retrying
  *       them gives the same failure every time. Exception: on an Avro channel a deserialization

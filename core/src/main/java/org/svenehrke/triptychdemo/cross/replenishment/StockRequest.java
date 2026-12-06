@@ -18,7 +18,7 @@ import static org.svenehrke.triptychdemo.cross.validation.ConstructorValidation.
 /**
  * What a store or the online FC asks the DC for - the DC itself cannot, it is no {@link Replenished}. Once stored
  * it is a {@link ReplenishmentRequest}. Same parse() mechanism and limits as the supplier orders (see
- * {@code FruitOrder}, validation.md).
+ * {@code FruitOrder}, https://github.com/svene/2026-12-06_tta/blob/main/docs/techniques/validation/README.md).
  */
 public record StockRequest(@NotNull Replenished location, @NotBlank String productName, @Min(1) @Max(MAX_QUANTITY) int quantity)
 	implements ParsedStockRequest {

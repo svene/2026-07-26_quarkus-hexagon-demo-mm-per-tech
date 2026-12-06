@@ -8,7 +8,8 @@ import java.lang.reflect.Constructor;
 import java.util.Set;
 
 /**
- * Shared plumbing for the validated domain records (see docs/architecture/validation.md): each record
+ * Shared plumbing for the validated domain records (see
+ * https://github.com/svene/2026-12-06_tta/blob/main/docs/techniques/validation/quarkus.md#the-domain-value): each record
  * validates candidate arguments against the parameter constraints of one of its own constructors,
  * without invoking it.
  */

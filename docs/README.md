@@ -40,33 +40,15 @@ Complete architecture documentation for the supermarket inventory system. All fi
 - **Audience**: All developers (quick lookup)
 - **Size**: ~400 lines
 
-### Validation Conventions
+### Validation and Virtual Threads: moved to TTA
 
-**`architecture/validation.md`** (convention guide, not a flow/state snapshot)
-- Which input-validation pattern to use at which inbound boundary (Kafka consumer vs. HTTP/REST
-  endpoint) and why they differ
-- Reference examples (currently: fruit only) plus known trade-offs and rollout status
-- **Audience**: Developers adding or reviewing validation on any inbound boundary
-- How we got there, step by step: the tutorial [`tutorial/validation-history/`](tutorial/validation-history/README.md)
-- What to do when adding a feature: the short guide [`tutorial/validation-new-feature/`](tutorial/validation-new-feature/README.md)
-
-### Programming Model: Virtual Threads vs. Mutiny
-
-Three files:
-
-**`architecture/virtual-threads-vs-mutiny.md`** (background, project-independent)
-- When a modern Quarkus app uses blocking code on virtual threads and when Mutiny (`Uni`/`Multi`)
-- The two problems Mutiny solves, how Quarkus picks the thread, what gets simpler, what stays Mutiny, decision guide
-- **Audience**: Developers and architects choosing or reviewing a threading/programming model
-
-**`architecture/virtual-threads-migrating-from-mutiny.md`** (project-independent)
-- Moving a large code base that uses Mutiny everywhere to virtual threads: strategy, transition rules, pitfalls
-- **Audience**: Teams with a Mutiny-heavy Quarkus system
-
-**`architecture/virtual-threads-in-this-project.md`** (this demo)
-- What runs where (virtual thread, event loop, worker pool), the Kafka and async-event decisions, the ArchUnit/test
-  guards and the pinning check
-- **Audience**: Developers working on this project
+The validation convention ("parse, don't validate", its tutorial and new-feature guide), the Kafka handling of
+unprocessable messages and the virtual-threads-vs-Mutiny material now live in
+[TTA](https://github.com/svene/2026-12-06_tta/blob/main/README.md): [validation](https://github.com/svene/2026-12-06_tta/blob/main/docs/techniques/validation/README.md),
+[unprocessable Kafka messages](https://github.com/svene/2026-12-06_tta/blob/main/docs/technologies/kafka/unprocessable-messages.md),
+[virtual threads](https://github.com/svene/2026-12-06_tta/blob/main/docs/techniques/virtual-threads/README.md). The files of the same names here are stubs that
+point there; `architecture/validation.md` and `architecture/virtual-threads-in-this-project.md` keep the
+demo-specific notes (rollout status, schema location, what runs where).
 
 ### Flow Sequence Diagrams
 

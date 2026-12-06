@@ -104,8 +104,9 @@ class ArchitectureTest {
 
 	/**
 	 * Untrusted input must enter the domain via {@code XxxOrder.parse()}/{@code XxxDelivery.parse()}, never via
-	 * the throwing constructor (see validation.md). Domain values are recognized by implementing their sealed
-	 * {@code Parsed*} interface, so there is no maintained list of the commodity types.
+	 * the throwing constructor (see
+	 * https://github.com/svene/2026-12-06_tta/blob/main/docs/techniques/validation/README.md#enforcement).
+	 * Domain values are recognized by implementing their sealed {@code Parsed*} interface, so there is no maintained list of the commodity types.
 	 * <p>
 	 * Covers every class of an inbound-* module, not just {@code *Receiver}s, so a helper a receiver delegates
 	 * to (request record, deserializer, ...) cannot slip through. Packages cannot tell modules apart (all of
@@ -119,7 +120,7 @@ class ArchitectureTest {
 		);
 		noClasses().that(RESIDE_IN_INBOUND_MODULE)
 			.should().callConstructorWhere(constructsParsedDomainValue)
-			.because("untrusted input must go through parse(), see validation.md")
+			.because("untrusted input must go through parse(), see https://github.com/svene/2026-12-06_tta/blob/main/docs/techniques/validation/README.md#enforcement")
 			.check(importedClasses);
 	}
 
@@ -142,8 +143,9 @@ class ArchitectureTest {
 
 	/**
 	 * Every entry point that may block runs on a virtual thread, so a wait (JDBC, MongoDB, a supplier call) never holds
-	 * a platform thread (see docs/architecture/virtual-threads-in-this-project.md). Without the annotation Quarkus would
-	 * silently fall back to a platform worker thread. Methods returning {@code Uni}/{@code Multi} (the SSE stream) are
+	 * a platform thread (see
+	 * https://github.com/svene/2026-12-06_tta/blob/main/docs/techniques/virtual-threads/quarkus.md#enforcement).
+	 * Without the annotation Quarkus would silently fall back to a platform worker thread. Methods returning {@code Uni}/{@code Multi} (the SSE stream) are
 	 * exempt: they run on the event loop and hold no thread while waiting. So are interfaces: REST client interfaces
 	 * carry {@code @POST} too, but are outbound. Names, not classes: the scan doesn't open third-party JARs.
 	 */
