@@ -7,7 +7,7 @@
     "typecheck": "tsc --noEmit -p ."
   },
   "dependencies": {
-    "hono": "4.13.12"
+    "hono": "5.0.1"
   },
   "devDependencies": {
     "esbuild": "0.28.2",
