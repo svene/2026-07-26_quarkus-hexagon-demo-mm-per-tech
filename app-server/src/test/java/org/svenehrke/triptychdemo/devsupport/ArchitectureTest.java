@@ -19,6 +19,7 @@ import org.junit.jupiter.api.Test;
 import java.util.Arrays;
 import java.util.List;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * Checks this project's "Triptych" architecture (see {@link TriptychArchitecture} and concepts.md) -
@@ -42,6 +43,13 @@ class ArchitectureTest {
 	private static final String GROUP_ID_REPO_PATH = "/org/svenehrke/";
 	private static final Pattern INBOUND_MODULE_PATH = Pattern.compile("/inbound-[^/]+/");
 	private static final String RUN_ON_VIRTUAL_THREAD = "io.smallrye.common.annotation.RunOnVirtualThread";
+	private static final List<String> REST_ANNOTATIONS = List.of(
+		"jakarta.ws.rs.GET", "jakarta.ws.rs.POST", "jakarta.ws.rs.PUT", "jakarta.ws.rs.DELETE", "jakarta.ws.rs.PATCH");
+	/** What makes a method a Kafka or scheduler entry point; the last two hold a repeated annotation. */
+	private static final List<String> MESSAGE_AND_TIMER_ANNOTATIONS = List.of(
+		"org.eclipse.microprofile.reactive.messaging.Incoming", "io.quarkus.scheduler.Scheduled",
+		"io.smallrye.reactive.messaging.annotations.Incomings", "io.quarkus.scheduler.Scheduled$Schedules");
+	private static final List<String> STREAM_TYPES = List.of("io.smallrye.mutiny.Uni", "io.smallrye.mutiny.Multi");
 
 	/**
 	 * Skips opening third-party library JARs (Quarkus, Jakarta, Kafka clients, ...) during the scan.
@@ -148,23 +156,21 @@ class ArchitectureTest {
 	 * Without the annotation Quarkus would silently fall back to a platform worker thread. Methods returning {@code Uni}/{@code Multi} (the SSE stream) are
 	 * exempt: they run on the event loop and hold no thread while waiting. So are interfaces: REST client interfaces
 	 * carry {@code @POST} too, but are outbound. Names, not classes: the scan doesn't open third-party JARs.
+	 * <p>
+	 * On the class, the annotation counts for REST only: Quarkus ignores it there for {@code @Scheduled}, and for
+	 * {@code @Incoming} unless the method also carries {@code @Blocking} or {@code @Transactional}.
 	 */
 	@Test
 	void entry_points_run_on_virtual_threads() {
-		List<String> entryPointAnnotations = List.of(
-			"jakarta.ws.rs.GET", "jakarta.ws.rs.POST", "jakarta.ws.rs.PUT", "jakarta.ws.rs.DELETE", "jakarta.ws.rs.PATCH",
-			"org.eclipse.microprofile.reactive.messaging.Incoming", "io.quarkus.scheduler.Scheduled");
-		List<String> streamTypes = List.of("io.smallrye.mutiny.Uni", "io.smallrye.mutiny.Multi");
-		DescribedPredicate<JavaMethod> blockingEntryPoint = DescribedPredicate.describe(
-			"are REST, Kafka or scheduler entry points not returning Uni/Multi",
-			method -> !method.getOwner().isInterface()
-				&& entryPointAnnotations.stream().anyMatch(method::isAnnotatedWith)
-				&& !streamTypes.contains(method.getRawReturnType().getName())
-		);
-		methods().that(blockingEntryPoint)
+		String reason = "a blocking entry point must not hold a platform thread while it waits";
+		methods().that(areBlockingEntryPoints("REST", REST_ANNOTATIONS))
 			.should().beAnnotatedWith(RUN_ON_VIRTUAL_THREAD)
 			.orShould().beDeclaredInClassesThat().areAnnotatedWith(RUN_ON_VIRTUAL_THREAD)
-			.because("a blocking entry point must not hold a platform thread while it waits")
+			.because(reason)
+			.check(importedClasses);
+		methods().that(areBlockingEntryPoints("Kafka or scheduler", MESSAGE_AND_TIMER_ANNOTATIONS))
+			.should().beAnnotatedWith(RUN_ON_VIRTUAL_THREAD)
+			.because(reason)
 			.check(importedClasses);
 	}
 
@@ -174,6 +180,7 @@ class ArchitectureTest {
 		noMethods()
 			.should().beAnnotatedWith("io.smallrye.reactive.messaging.annotations.Blocking")
 			.orShould().beAnnotatedWith("io.smallrye.common.annotation.Blocking")
+			.orShould().beDeclaredInClassesThat().areAnnotatedWith("io.smallrye.common.annotation.Blocking")
 			.because("blocking code runs on virtual threads (@RunOnVirtualThread)")
 			.check(importedClasses);
 	}
@@ -191,6 +198,23 @@ class ArchitectureTest {
 					&& call.getName().equals("fireAsync")))
 			.because("AsyncEvents delivers them on the @EventExecutor (virtual threads)")
 			.check(importedClasses);
+	}
+
+	/** A method that has one of the annotations, or whose declaration in an implemented interface (a Contract) has. */
+	private static DescribedPredicate<JavaMethod> areBlockingEntryPoints(String kind, List<String> annotations) {
+		return DescribedPredicate.describe(
+			"are " + kind + " entry points not returning Uni or Multi",
+			method -> !method.getOwner().isInterface()
+				&& !STREAM_TYPES.contains(method.getRawReturnType().getName())
+				&& Stream.concat(Stream.of(method), declarationsInInterfaces(method))
+					.anyMatch(declaration -> annotations.stream().anyMatch(declaration::isAnnotatedWith))
+		);
+	}
+
+	private static Stream<JavaMethod> declarationsInInterfaces(JavaMethod method) {
+		String[] parameterTypes = method.getRawParameterTypes().stream().map(JavaClass::getName).toArray(String[]::new);
+		return method.getOwner().getAllRawInterfaces().stream()
+			.flatMap(type -> type.tryGetMethod(method.getName(), parameterTypes).stream());
 	}
 
 	private static boolean implementsParsedInterface(JavaClass javaClass) {
